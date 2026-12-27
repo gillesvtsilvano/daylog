@@ -21,7 +21,6 @@ import type {
 } from "../types";
 import {
   DEFAULT_PREFERENCES,
-  FLOATING_PAPER_STYLE_OPTIONS,
   FONT_FAMILY_OPTIONS,
   PAPER_PALETTE_OPTIONS,
   PAPER_STYLE_OPTIONS,
@@ -77,13 +76,17 @@ export function CustomizationDrawer({
       </div>
 
       <div className="customizer-scroll">
-        {/* 1. Estilo das notas */}
+        {/* 1. Estilo padrão das notas */}
         <section className="customizer-section">
           <h3 className="customizer-section-title">
-            <Palette size={13} /> Estilo das Notas
+            <Palette size={13} /> Estilo Padrão das Notas
           </h3>
+          <p className="customizer-section-hint">
+            Notas sem personalização própria acompanham este estilo padrão automaticamente. Notas
+            com estilo alterado individualmente mantêm sua escolha.
+          </p>
 
-          <div className="paper-style-grid" role="radiogroup" aria-label="Estilo de papel das notas">
+          <div className="paper-style-grid" role="radiogroup" aria-label="Estilo padrão de papel das notas">
             {PAPER_STYLE_OPTIONS.map((opt) => {
               const selected = preferences.noteStyle === opt.value;
               return (
@@ -108,27 +111,6 @@ export function CustomizationDrawer({
                 </label>
               );
             })}
-          </div>
-
-          <div className="field">
-            <label htmlFor="pref-floating-paper">Papel da nota rápida flutuante (⌘⇧D)</label>
-            <select
-              id="pref-floating-paper"
-              className="input-box"
-              value={preferences.floatingPaperStyle}
-              onChange={(e) =>
-                onUpdate(
-                  "floatingPaperStyle",
-                  e.target.value as DaylogPreferences["floatingPaperStyle"]
-                )
-              }
-            >
-              {FLOATING_PAPER_STYLE_OPTIONS.map((opt) => (
-                <option key={opt.value} value={opt.value}>
-                  {opt.label} — {opt.hint}
-                </option>
-              ))}
-            </select>
           </div>
 
           <div className="field">

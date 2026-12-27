@@ -21,6 +21,22 @@ Aplicativo desktop multiplataforma (**Tauri + Rust + React/TypeScript**) para do
   - Agrupamento por data ou por `#tag`, trazendo a nota completa de cada dia correspondente;
   - Exportação em **PDF** (via impressão nativa com prints embutidos), **Markdown** (com cópia dos anexos) e **HTML**.
 
+## Instalação no macOS
+
+Como os instaladores ainda não são assinados com um certificado **Apple Developer ID**, o Gatekeeper do macOS pode exibir o aviso *"Daylog.app está danificado e não pode ser aberto"* ao baixar o app da internet.
+
+Após mover o `Daylog.app` para a pasta **Aplicativos** (`/Applications`), execute no Terminal para remover o atributo de quarentena:
+
+```bash
+xattr -cr /Applications/Daylog.app
+```
+
+Se ainda houver erro de assinatura de bundle ao abrir, aplique a assinatura ad-hoc no bundle inteiro:
+
+```bash
+codesign --force --deep --sign - /Applications/Daylog.app
+```
+
 ## Desenvolvimento Local
 
 ```bash

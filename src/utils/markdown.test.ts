@@ -26,6 +26,8 @@ describe("markdown report rendering", () => {
     const full = buildPrintableReportHtml("Relatório Semanal", "<p>Conteúdo</p>");
     expect(full).toContain("<title>Relatório Semanal</title>");
     expect(full).toContain("@page");
+    expect(full).toContain("print-color-adjust: exact");
+    expect(full).toContain("@media print");
     expect(full).toContain("<p>Conteúdo</p>");
   });
 });

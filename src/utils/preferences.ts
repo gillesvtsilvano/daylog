@@ -6,6 +6,8 @@ import type {
   LineHeightOption,
   NotePaperPalette,
   NotePaperStyle,
+  NoteStyleMap,
+  NoteStyleSnapshot,
   NoteTapeColor,
   NoteTapePosition,
   NoteTapeStyle,
@@ -15,7 +17,6 @@ export const PREFERENCES_STORAGE_KEY = "daylog-preferences-v3";
 
 export const DEFAULT_PREFERENCES: DaylogPreferences = {
   noteStyle: "mixed",
-  floatingPaperStyle: "spiral-top",
   paperPalette: "stationery",
   tapeStyle: "mixed",
   tapeColor: "auto",
@@ -60,7 +61,7 @@ export const PAPER_STYLE_OPTIONS: Array<{ value: NotePaperStyle; label: string; 
   { value: "perforated-torn", label: "Bloco Perfurado", hint: "Furos + lateral rasgada" },
 ];
 
-export const FLOATING_PAPER_STYLE_OPTIONS: Array<{
+export const CONCRETE_PAPER_STYLE_OPTIONS: Array<{
   value: ConcretePaperStyle;
   label: string;
   hint: string;
@@ -200,6 +201,75 @@ export function resolveCardTapeStyle(
   return choices[(day - 1) % choices.length];
 }
 
+export function buildNoteStyleSnapshot(
+  preferences: DaylogPreferences,
+  dateIso: string
+): NoteStyleSnapshot {
+  return {
+    paperStyle: resolveCardPaperStyle(preferences.noteStyle, dateIso),
+    paperPalette: preferences.paperPalette,
+    tapeStyle: resolveCardTapeStyle(preferences.tapeStyle, dateIso),
+    tapeColor: preferences.tapeColor,
+    tapePosition: preferences.tapePosition,
+  };
+}
+
+export function noteStyleSnapshotsEqual(
+  a: NoteStyleSnapshot,
+  b: NoteStyleSnapshot
+): boolean {
+  return (
+    a.paperStyle === b.paperStyle &&
+    a.paperPalette === b.paperPalette &&
+    a.tapeStyle === b.tapeStyle &&
+    a.tapeColor === b.tapeColor &&
+    a.tapePosition === b.tapePosition
+  );
+}
+
+/**
+ * Normaliza entradas legadas de `note-styles.json`:
+ * - Notas explicitamente personalizadas (`customized: true`) são preservadas.
+ * - Entradas legadas (sem `customized`) que correspondem ao padrão atual são removidas
+ *   para que passem a acompanhar alterações no estilo padrão.
+ * - Entradas legadas que diferem do padrão atual são marcadas como `customized: true`
+ *   para continuarem protegidas contra futuras mudanças no padrão.
+ */
+export function pruneLegacyDefaultNoteStyles(
+  styles: NoteStyleMap,
+  preferences: DaylogPreferences
+): { styles: NoteStyleMap; changed: boolean } {
+  const next: NoteStyleMap = {};
+  let changed = false;
+
+  for (const [date, style] of Object.entries(styles)) {
+    if (style.customized === true) {
+      next[date] = style;
+      continue;
+    }
+
+    const defaultForDate = buildNoteStyleSnapshot(preferences, date);
+    if (noteStyleSnapshotsEqual(style, defaultForDate)) {
+      changed = true;
+      continue;
+    }
+
+    next[date] = { ...style, customized: true };
+    changed = true;
+  }
+
+  return { styles: next, changed };
+}
+
+export function resolveEffectiveNoteStyle(
+  savedStyle: NoteStyleSnapshot | undefined,
+  preferences: DaylogPreferences,
+  dateIso: string
+): NoteStyleSnapshot {
+  if (savedStyle) return savedStyle;
+  return buildNoteStyleSnapshot(preferences, dateIso);
+}
+
 export function applyPreferencesToDocument(preferences: DaylogPreferences): void {
   const root = document.documentElement;
   if (preferences.theme === "system") {
@@ -224,15 +294,30 @@ export function loadPreferences(): DaylogPreferences {
     if (!raw) return { ...DEFAULT_PREFERENCES };
     const parsed = JSON.parse(raw) as Partial<DaylogPreferences>;
     return {
-      ...DEFAULT_PREFERENCES,
-      ...parsed,
+      noteStyle: parsed.noteStyle ?? DEFAULT_PREFERENCES.noteStyle,
+      paperPalette: parsed.paperPalette ?? DEFAULT_PREFERENCES.paperPalette,
+      tapeStyle: parsed.tapeStyle ?? DEFAULT_PREFERENCES.tapeStyle,
+      tapeColor: parsed.tapeColor ?? DEFAULT_PREFERENCES.tapeColor,
+      tapePosition: parsed.tapePosition ?? DEFAULT_PREFERENCES.tapePosition,
+      fontFamily: parsed.fontFamily ?? DEFAULT_PREFERENCES.fontFamily,
       fontSize: clampNumber(parsed.fontSize ?? DEFAULT_PREFERENCES.fontSize, 12, 22),
+      lineHeight: parsed.lineHeight ?? DEFAULT_PREFERENCES.lineHeight,
       overlayOpacity: clampNumber(
         parsed.overlayOpacity ?? DEFAULT_PREFERENCES.overlayOpacity,
         0.15,
         0.96
       ),
       overlayBlur: clampNumber(parsed.overlayBlur ?? DEFAULT_PREFERENCES.overlayBlur, 0, 28),
+      overlayTone: parsed.overlayTone ?? DEFAULT_PREFERENCES.overlayTone,
+      cardSize: parsed.cardSize ?? DEFAULT_PREFERENCES.cardSize,
+      showCardPreview: parsed.showCardPreview ?? DEFAULT_PREFERENCES.showCardPreview,
+      showCardTags: parsed.showCardTags ?? DEFAULT_PREFERENCES.showCardTags,
+      showAllMonthDays: parsed.showAllMonthDays ?? DEFAULT_PREFERENCES.showAllMonthDays,
+      defaultNoteMode: parsed.defaultNoteMode ?? DEFAULT_PREFERENCES.defaultNoteMode,
+      autoSave: parsed.autoSave ?? DEFAULT_PREFERENCES.autoSave,
+      spellCheck: parsed.spellCheck ?? DEFAULT_PREFERENCES.spellCheck,
+      quickNoteTimestamp: parsed.quickNoteTimestamp ?? DEFAULT_PREFERENCES.quickNoteTimestamp,
+      theme: parsed.theme ?? DEFAULT_PREFERENCES.theme,
     };
   } catch {
     return { ...DEFAULT_PREFERENCES };

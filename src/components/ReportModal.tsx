@@ -4,11 +4,12 @@ import {
   buildReport,
   exportHtmlReportDialog,
   exportMarkdownReportDialog,
+  exportPdfReportDialog,
   isTauriRuntime,
 } from "../api/tauri";
 import type { AppCount, ReportResult, TagCount } from "../types";
 import { offsetDaysIso, todayIso } from "../utils/date";
-import { buildPrintableReportHtml, printHtmlAsPdf, renderReportMarkdownToHtml } from "../utils/markdown";
+import { buildPrintableReportHtml, renderReportMarkdownToHtml } from "../utils/markdown";
 
 interface ReportModalProps {
   open: boolean;
@@ -36,6 +37,7 @@ export function ReportModal({
   const [selectedApps, setSelectedApps] = useState<string[]>([]);
   const [report, setReport] = useState<ReportResult | null>(null);
   const [loading, setLoading] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
 
   useEffect(() => {
     const dialog = dialogRef.current;
@@ -111,10 +113,29 @@ export function ReportModal({
     }
   };
 
-  const handlePrintPdf = () => {
+  const handleExportPdf = async () => {
     if (!report) return;
-    const printableHtml = buildPrintableReportHtml(report.title, previewHtml);
-    printHtmlAsPdf(printableHtml);
+    setExportingPdf(true);
+    try {
+      const printableHtml = buildPrintableReportHtml(report.title, previewHtml);
+      const fileName = `relatorio-${startDate}-a-${endDate}.pdf`;
+      const result = await exportPdfReportDialog(
+        fileName,
+        printableHtml,
+        "Salvar relatório em PDF"
+      );
+      if (result) {
+        onNotify(
+          result.mode === "saved"
+            ? `Relatório PDF salvo em ${result.path}`
+            : "Janela de impressão aberta — escolha 'Salvar como PDF'"
+        );
+      }
+    } catch (err) {
+      onNotify(`Erro ao exportar PDF: ${String(err)}`);
+    } finally {
+      setExportingPdf(false);
+    }
   };
 
   const handleExportHtml = async () => {
@@ -285,10 +306,10 @@ export function ReportModal({
         <button
           type="button"
           className="btn btn-primary"
-          disabled={!report}
-          onClick={handlePrintPdf}
+          disabled={!report || exportingPdf}
+          onClick={() => void handleExportPdf()}
         >
-          <Printer size={15} /> Imprimir / Salvar PDF
+          <Printer size={15} /> {exportingPdf ? "Gerando PDF..." : "Exportar PDF"}
         </button>
       </div>
     </dialog>

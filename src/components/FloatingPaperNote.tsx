@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { emit, listen } from "@tauri-apps/api/event";
 import {
   Camera,
@@ -6,23 +6,33 @@ import {
   ChevronRight,
   Clock,
   Download,
+  Edit3,
+  Eye,
   Palette,
   Paperclip,
   Printer,
+  Save,
+  Trash2,
   X,
 } from "lucide-react";
 import {
   appendQuickNote,
   attachFileToNote,
+  deleteNote,
+  deleteNoteStyle,
   exportMarkdownReportDialog,
+  exportPdfReportDialog,
   getNote,
   getNoteExport,
+  getNoteStyles,
   hidePaperNote,
   isTauriRuntime,
   listSystemApps,
   listTags,
   pickFileToAttach,
+  replaceNoteStyles,
   saveNote,
+  saveNoteStyle,
   setPaperWindowDate,
   takeScreenshot,
 } from "../api/tauri";
@@ -30,23 +40,26 @@ import type {
   ConcretePaperStyle,
   DaylogPreferences,
   NotePaperPalette,
+  NoteStyleMap,
+  NoteStyleSnapshot,
+  NoteTapeColor,
+  NoteTapePosition,
+  NoteTapeStyle,
   SystemApp,
   TagCount,
 } from "../types";
 import {
   currentTimeHHMM,
-  formatCardDayParts,
   formatDateLongPtBr,
   formatDateShortPtBr,
   todayIso,
 } from "../utils/date";
 import {
   buildPrintableReportHtml,
-  printHtmlAsPdf,
   renderReportMarkdownToHtml,
 } from "../utils/markdown";
 import {
-  FLOATING_PAPER_STYLE_OPTIONS,
+  CONCRETE_PAPER_STYLE_OPTIONS,
   PAPER_PALETTE_OPTIONS,
   PREFERENCES_STORAGE_KEY,
   TAPE_COLOR_OPTIONS,
@@ -54,13 +67,57 @@ import {
   TAPE_STYLE_OPTIONS,
   applyPreferencesToDocument,
   loadPreferences,
+  pruneLegacyDefaultNoteStyles,
   resolveCardTapeStyle,
+  resolveEffectiveNoteStyle,
   resolveFontFamilyCss,
-  savePreferences,
 } from "../utils/preferences";
 import { MarkdownEditor } from "./MarkdownEditor";
 
 const DEMO_STORAGE_KEY = "daylog-demo-notes-v1";
+const DEMO_STYLES_STORAGE_KEY = "daylog-demo-note-styles-v1";
+
+function loadDemoNoteStyles(): NoteStyleMap {
+  try {
+    const raw = localStorage.getItem(DEMO_STYLES_STORAGE_KEY);
+    if (raw) return JSON.parse(raw) as NoteStyleMap;
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+function saveDemoNoteStyles(styles: NoteStyleMap): void {
+  try {
+    localStorage.setItem(DEMO_STYLES_STORAGE_KEY, JSON.stringify(styles));
+  } catch {
+    // ignore
+  }
+}
+
+function tapeStyleMatchesOption(
+  concrete: NoteStyleSnapshot["tapeStyle"],
+  option: NoteTapeStyle
+): boolean {
+  if (option === "none") return concrete === null;
+  if (!concrete) return false;
+  switch (option) {
+    case "ribbon":
+      return concrete === "polka-mint" || concrete === "stripe-lavender";
+    case "pill":
+      return concrete === "pill-pink" || concrete === "pill-sky";
+    case "arrow":
+      return concrete === "arrow-mint" || concrete === "arrow-peach";
+    case "solid":
+      return concrete === "solid-pink" || concrete === "solid-peach";
+    case "stamp":
+      return concrete === "stamp";
+    case "minimal":
+      return concrete === "minimal";
+    default:
+      return false;
+  }
+}
 
 function shiftIsoDate(isoDate: string, deltaDays: number): string {
   const [y, m, d] = isoDate.split("-").map(Number);
@@ -81,9 +138,16 @@ function getInitialPaperDate(): string {
 export function FloatingPaperNote() {
   const [date, setDate] = useState<string>(() => getInitialPaperDate());
   const [content, setContent] = useState<string>("");
-  const [saveStatus, setSaveStatus] = useState<"salvo" | "salvando">("salvo");
+  const [mode, setMode] = useState<"read" | "edit">("edit");
+  const [saveStatus, setSaveStatus] = useState<"salvo" | "salvando" | "pendente">("salvo");
   const [preferences, setPreferences] = useState<DaylogPreferences>(() => loadPreferences());
+  const [noteStyles, setNoteStyles] = useState<NoteStyleMap>(() =>
+    isTauriRuntime() ? {} : loadDemoNoteStyles()
+  );
   const [paperPickerOpen, setPaperPickerOpen] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+  const [exportingPdf, setExportingPdf] = useState(false);
+  const [resolvedReadMarkdown, setResolvedReadMarkdown] = useState<string>("");
   const [tags, setTags] = useState<TagCount[]>([]);
   const [systemApps, setSystemApps] = useState<SystemApp[]>([]);
   const [focusSignal, setFocusSignal] = useState(1);
@@ -95,6 +159,10 @@ export function FloatingPaperNote() {
   dateRef.current = date;
   const contentRef = useRef(content);
   contentRef.current = content;
+  const preferencesRef = useRef(preferences);
+  preferencesRef.current = preferences;
+  const noteStylesRef = useRef(noteStyles);
+  noteStylesRef.current = noteStyles;
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -107,32 +175,132 @@ export function FloatingPaperNote() {
     document.documentElement.setAttribute("data-window-mode", "paper");
   }, [preferences]);
 
-  const updatePref = useCallback(
-    <K extends keyof DaylogPreferences>(key: K, value: DaylogPreferences[K]) => {
-      setPreferences((prev) => {
-        const next = { ...prev, [key]: value };
-        savePreferences(next);
-        if (isTauriRuntime()) {
-          void emit("daylog:preferences-updated", next);
-        }
-        return next;
-      });
+  const syncNoteStyles = useCallback(async () => {
+    const basePrefs = preferencesRef.current;
+    if (!isTauriRuntime()) {
+      const current = loadDemoNoteStyles();
+      const { styles: cleaned, changed } = pruneLegacyDefaultNoteStyles(current, basePrefs);
+      if (changed) saveDemoNoteStyles(cleaned);
+      noteStylesRef.current = cleaned;
+      setNoteStyles(cleaned);
+      return;
+    }
+
+    try {
+      const { styles } = await getNoteStyles();
+      const { styles: cleaned, changed } = pruneLegacyDefaultNoteStyles(styles, basePrefs);
+      const merged = changed ? await replaceNoteStyles(cleaned) : cleaned;
+      noteStylesRef.current = merged;
+      setNoteStyles(merged);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const updateCurrentNoteStyle = useCallback(
+    async (patch: Partial<NoteStyleSnapshot>) => {
+      const targetDate = dateRef.current;
+      const base = resolveEffectiveNoteStyle(
+        noteStylesRef.current[targetDate],
+        preferencesRef.current,
+        targetDate
+      );
+      const nextStyle: NoteStyleSnapshot = { ...base, ...patch, customized: true };
+      const optimistic: NoteStyleMap = { ...noteStylesRef.current, [targetDate]: nextStyle };
+      noteStylesRef.current = optimistic;
+      setNoteStyles(optimistic);
+
+      if (!isTauriRuntime()) {
+        saveDemoNoteStyles(optimistic);
+        return;
+      }
+
+      try {
+        const updated = await saveNoteStyle(targetDate, nextStyle, false);
+        noteStylesRef.current = updated;
+        setNoteStyles(updated);
+      } catch {
+        // ignore
+      }
     },
     []
   );
 
+  const handleResetNoteStyle = useCallback(async () => {
+    const targetDate = dateRef.current;
+    if (!noteStylesRef.current[targetDate]) return;
+    const optimistic: NoteStyleMap = { ...noteStylesRef.current };
+    delete optimistic[targetDate];
+    noteStylesRef.current = optimistic;
+    setNoteStyles(optimistic);
+
+    if (!isTauriRuntime()) {
+      saveDemoNoteStyles(optimistic);
+      return;
+    }
+
+    try {
+      const updated = await deleteNoteStyle(targetDate);
+      noteStylesRef.current = updated;
+      setNoteStyles(updated);
+    } catch {
+      // ignore
+    }
+  }, []);
+
+  const flushSave = useCallback(
+    async (targetDate: string, text: string) => {
+      if (!isTauriRuntime()) {
+        try {
+          const raw = localStorage.getItem(DEMO_STORAGE_KEY);
+          const map = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+          map[targetDate] = text;
+          localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(map));
+        } catch {
+          // ignore
+        }
+        setSaveStatus("salvo");
+        return;
+      }
+      setSaveStatus("salvando");
+      try {
+        await saveNote(targetDate, text);
+        setSaveStatus("salvo");
+        void emit("daylog:notes-updated", targetDate);
+      } catch (err) {
+        notify(`Erro ao salvar: ${String(err)}`);
+      }
+    },
+    [notify]
+  );
+
+  const flushPendingSaveIfNeeded = useCallback(async () => {
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+      await flushSave(dateRef.current, contentRef.current);
+    }
+  }, [flushSave]);
+
   const loadNoteForDate = useCallback(
     async (targetDate: string) => {
+      if (targetDate !== dateRef.current) {
+        await flushPendingSaveIfNeeded();
+      }
       setDate(targetDate);
+      setConfirmDelete(false);
       setSaveStatus("salvo");
       void setPaperWindowDate(targetDate);
       if (!isTauriRuntime()) {
         try {
           const raw = localStorage.getItem(DEMO_STORAGE_KEY);
           const map = raw ? (JSON.parse(raw) as Record<string, string>) : {};
-          setContent(map[targetDate] ?? "");
+          const loaded = map[targetDate] ?? "";
+          setContent(loaded);
+          if (!loaded.trim()) setMode("edit");
         } catch {
           setContent("");
+          setMode("edit");
         }
         setFocusSignal((n) => n + 1);
         return;
@@ -144,6 +312,7 @@ export function FloatingPaperNote() {
           listSystemApps(false),
         ]);
         setContent(text);
+        if (!text.trim()) setMode("edit");
         setTags(t);
         setSystemApps(sys);
         setFocusSignal((n) => n + 1);
@@ -151,12 +320,47 @@ export function FloatingPaperNote() {
         notify(`Erro ao carregar nota: ${String(err)}`);
       }
     },
-    [notify]
+    [flushPendingSaveIfNeeded, notify]
   );
 
   useEffect(() => {
+    void syncNoteStyles();
     void loadNoteForDate(getInitialPaperDate());
-  }, [loadNoteForDate]);
+  }, [syncNoteStyles, loadNoteForDate]);
+
+  // Em modo leitura, resolve embeds locais (imagens/código) via backend para visualização fiel
+  useEffect(() => {
+    if (mode !== "read") return;
+    setResolvedReadMarkdown(content);
+    if (!isTauriRuntime() || !content.includes("assets/")) return;
+
+    let active = true;
+    void (async () => {
+      try {
+        if (saveStatus !== "salvo") {
+          await flushPendingSaveIfNeeded();
+          if (saveStatus === "pendente") {
+            await flushSave(date, content);
+          }
+        }
+        const exp = await getNoteExport(date);
+        if (active) {
+          setResolvedReadMarkdown(exp.selfContainedMarkdown || content);
+        }
+      } catch {
+        // Fallback para conteúdo em memória
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [date, mode, content, saveStatus, flushPendingSaveIfNeeded, flushSave]);
+
+  const renderedReadHtml = useMemo(() => {
+    if (!resolvedReadMarkdown.trim()) return "";
+    return renderReportMarkdownToHtml(resolvedReadMarkdown);
+  }, [resolvedReadMarkdown]);
 
   // Escuta abertura via atalho global / tray, atualizações de outras notas e preferências
   useEffect(() => {
@@ -177,7 +381,16 @@ export function FloatingPaperNote() {
         await listen<string>("daylog:paper-note-opened", (ev) => {
           const nextDate = ev.payload || todayIso();
           setPreferences(loadPreferences());
+          void syncNoteStyles();
           void loadNoteForDate(nextDate);
+        })
+      );
+      unlisteners.push(
+        await listen<NoteStyleMap>("daylog:note-styles-updated", (ev) => {
+          if (ev.payload) {
+            noteStylesRef.current = ev.payload;
+            setNoteStyles(ev.payload);
+          }
         })
       );
       unlisteners.push(
@@ -204,40 +417,16 @@ export function FloatingPaperNote() {
       window.removeEventListener("storage", onStorage);
       for (const unlisten of unlisteners) unlisten();
     };
-  }, [loadNoteForDate]);
-
-  const flushSave = useCallback(async (targetDate: string, text: string) => {
-    if (!isTauriRuntime()) {
-      try {
-        const raw = localStorage.getItem(DEMO_STORAGE_KEY);
-        const map = raw ? (JSON.parse(raw) as Record<string, string>) : {};
-        map[targetDate] = text;
-        localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(map));
-      } catch {
-        // ignore
-      }
-      setSaveStatus("salvo");
-      return;
-    }
-    try {
-      await saveNote(targetDate, text);
-      setSaveStatus("salvo");
-      void emit("daylog:notes-updated", targetDate);
-    } catch (err) {
-      notify(`Erro ao salvar: ${String(err)}`);
-    }
-  }, [notify]);
+  }, [loadNoteForDate, syncNoteStyles]);
 
   const handleClose = useCallback(async () => {
-    if (saveTimerRef.current) {
-      window.clearTimeout(saveTimerRef.current);
-      saveTimerRef.current = null;
-      await flushSave(dateRef.current, contentRef.current);
+    if (preferencesRef.current.autoSave) {
+      await flushPendingSaveIfNeeded();
     }
     await hidePaperNote();
-  }, [flushSave]);
+  }, [flushPendingSaveIfNeeded]);
 
-  // Esc fecha a folha de papel flutuante cleanly
+  // Esc fecha painel aberto, confirmação ou a folha flutuante
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -245,16 +434,24 @@ export function FloatingPaperNote() {
           setPaperPickerOpen(false);
           return;
         }
+        if (confirmDelete) {
+          setConfirmDelete(false);
+          return;
+        }
         void handleClose();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [paperPickerOpen, handleClose]);
+  }, [paperPickerOpen, confirmDelete, handleClose]);
 
   const handleChange = useCallback(
     (next: string) => {
       setContent(next);
+      if (!preferencesRef.current.autoSave) {
+        setSaveStatus("pendente");
+        return;
+      }
       setSaveStatus("salvando");
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
       const targetDate = dateRef.current;
@@ -266,27 +463,36 @@ export function FloatingPaperNote() {
     [flushSave]
   );
 
+  const handleForceSave = useCallback(async () => {
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    await flushSave(dateRef.current, contentRef.current);
+  }, [flushSave]);
+
   const handleInsertTimestamp = () => {
     const stamp = `- **${currentTimeHHMM()}** — `;
     const cur = contentRef.current;
     const prefix = cur && !cur.endsWith("\n") ? "\n" : "";
+    if (mode !== "edit") setMode("edit");
     handleChange(`${cur}${prefix}${stamp}`);
     setFocusSignal((n) => n + 1);
   };
 
   const handleAttach = async () => {
-    if (!isTauriRuntime()) return;
+    if (!isTauriRuntime()) {
+      notify("Anexar arquivos locais disponível no app desktop.");
+      return;
+    }
     try {
-      if (saveTimerRef.current) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-        await flushSave(dateRef.current, contentRef.current);
-      }
+      await flushPendingSaveIfNeeded();
       const picked = await pickFileToAttach();
       if (!picked) return;
       const res = await attachFileToNote(dateRef.current, picked);
       const updated = await appendQuickNote(dateRef.current, res.markdownSnippet, false);
       setContent(updated);
+      setSaveStatus("salvo");
       void emit("daylog:notes-updated", dateRef.current);
       notify(`Anexado: ${res.fileName}`);
     } catch (err) {
@@ -295,17 +501,17 @@ export function FloatingPaperNote() {
   };
 
   const handleScreenshot = async () => {
-    if (!isTauriRuntime()) return;
+    if (!isTauriRuntime()) {
+      notify("Captura de tela disponível no app desktop.");
+      return;
+    }
     try {
-      if (saveTimerRef.current) {
-        window.clearTimeout(saveTimerRef.current);
-        saveTimerRef.current = null;
-        await flushSave(dateRef.current, contentRef.current);
-      }
+      await flushPendingSaveIfNeeded();
       const res = await takeScreenshot(dateRef.current, true);
       if (!res) return;
       const updated = await appendQuickNote(dateRef.current, res.markdownSnippet, false);
       setContent(updated);
+      setSaveStatus("salvo");
       void emit("daylog:notes-updated", dateRef.current);
       notify("Print inserido na nota!");
     } catch (err) {
@@ -315,7 +521,9 @@ export function FloatingPaperNote() {
 
   const handleExportMarkdown = async () => {
     try {
-      await flushSave(dateRef.current, contentRef.current);
+      if (saveStatus !== "salvo") {
+        await handleForceSave();
+      }
       const saved = await exportMarkdownReportDialog(
         `daylog-${dateRef.current}.md`,
         contentRef.current
@@ -327,8 +535,11 @@ export function FloatingPaperNote() {
   };
 
   const handleExportPdf = async () => {
+    setExportingPdf(true);
     try {
-      await flushSave(dateRef.current, contentRef.current);
+      if (saveStatus !== "salvo") {
+        await handleForceSave();
+      }
       let md = contentRef.current;
       let title = `Daylog ${formatDateShortPtBr(dateRef.current)}`;
       if (isTauriRuntime()) {
@@ -344,182 +555,244 @@ export function FloatingPaperNote() {
         fontSizePx: preferences.fontSize,
         subtitle: formatDateLongPtBr(dateRef.current),
       });
-      printHtmlAsPdf(printable);
+      const result = await exportPdfReportDialog(
+        `daylog-${dateRef.current}.pdf`,
+        printable,
+        "Salvar nota em PDF"
+      );
+      if (result) {
+        notify(
+          result.mode === "saved"
+            ? "PDF salvo!"
+            : "Janela de impressão aberta — salve como PDF"
+        );
+      }
     } catch (err) {
       notify(`Erro ao gerar PDF: ${String(err)}`);
+    } finally {
+      setExportingPdf(false);
     }
   };
 
-  const paperStyle: ConcretePaperStyle = preferences.floatingPaperStyle;
-  const palette: NotePaperPalette = preferences.paperPalette;
-  const tapeStyle = resolveCardTapeStyle(preferences.tapeStyle, date);
-  const { dayNum, weekdayShort, monthShort } = formatCardDayParts(date);
+  const handleConfirmDelete = async () => {
+    const targetDate = dateRef.current;
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+
+    if (!isTauriRuntime()) {
+      try {
+        const raw = localStorage.getItem(DEMO_STORAGE_KEY);
+        const map = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+        delete map[targetDate];
+        localStorage.setItem(DEMO_STORAGE_KEY, JSON.stringify(map));
+      } catch {
+        // ignore
+      }
+      const nextStyles = { ...noteStylesRef.current };
+      delete nextStyles[targetDate];
+      noteStylesRef.current = nextStyles;
+      setNoteStyles(nextStyles);
+      saveDemoNoteStyles(nextStyles);
+      setContent("");
+      setSaveStatus("salvo");
+      setConfirmDelete(false);
+      notify(`Nota de ${formatDateShortPtBr(targetDate)} excluída.`);
+      return;
+    }
+
+    try {
+      await deleteNote(targetDate);
+      const nextStyles = { ...noteStylesRef.current };
+      delete nextStyles[targetDate];
+      noteStylesRef.current = nextStyles;
+      setNoteStyles(nextStyles);
+      setContent("");
+      setSaveStatus("salvo");
+      setConfirmDelete(false);
+      void emit("daylog:notes-updated", targetDate);
+      await hidePaperNote();
+    } catch (err) {
+      notify(`Erro ao excluir nota: ${String(err)}`);
+    }
+  };
+
+  const savedNoteStyle = noteStyles[date];
+  const effectiveStyle = resolveEffectiveNoteStyle(savedNoteStyle, preferences, date);
+  const paperStyle: ConcretePaperStyle = effectiveStyle.paperStyle;
+  const palette: NotePaperPalette = effectiveStyle.paperPalette;
+  const tapeStyle = effectiveStyle.tapeStyle;
+  const tapeColor: NoteTapeColor = effectiveStyle.tapeColor;
+  const tapePosition: NoteTapePosition = effectiveStyle.tapePosition;
+
+  const handleSelectPaperStyle = (nextPaper: ConcretePaperStyle) => {
+    void updateCurrentNoteStyle({ paperStyle: nextPaper });
+  };
+
+  const handleSelectPalette = (nextPalette: NotePaperPalette) => {
+    void updateCurrentNoteStyle({ paperPalette: nextPalette });
+  };
+
+  const handleSelectTapeStyle = (nextTapePref: NoteTapeStyle) => {
+    void updateCurrentNoteStyle({ tapeStyle: resolveCardTapeStyle(nextTapePref, date) });
+  };
+
+  const handleSelectTapeColor = (nextColor: NoteTapeColor) => {
+    void updateCurrentNoteStyle({ tapeColor: nextColor });
+  };
+
+  const handleSelectTapePosition = (nextPos: NoteTapePosition) => {
+    void updateCurrentNoteStyle({ tapePosition: nextPos });
+  };
 
   return (
     <div className="floating-paper-stage">
-      <div
-        className={`floating-paper-sheet ${tapeStyle ? "floating-paper-sheet--has-tape" : ""}`}
+      <section
+        className="floating-paper-sheet"
         data-paper={paperStyle}
         data-palette={palette}
+        aria-label={`Nota de ${formatDateLongPtBr(date)}`}
       >
-        {/* Camada de fundo isolada do papel — clip-path nunca corta a data no topo */}
-        <div className="paper-surface-wrap" aria-hidden="true">
-          <div className="paper-surface">
-            {paperStyle === "spiral-top" && (
-              <div className="paper-deco-spiral-top" data-tauri-drag-region>
-                {Array.from({ length: 12 }).map((_, idx) => (
-                  <span key={idx} className="paper-hole" />
-                ))}
+        {/* Cabeçalho no mesmo estilo do Editar Nota, arrastável para mover a janela */}
+        <header className="note-sheet-header floating-note-header" data-tauri-drag-region>
+          <div className="note-sheet-title-wrap" data-tauri-drag-region>
+            <div className="floating-day-stepper" role="group" aria-label="Navegar entre dias">
+              <button
+                type="button"
+                className="btn btn-icon btn-ghost"
+                onClick={() => void loadNoteForDate(shiftIsoDate(date, -1))}
+                title="Dia anterior"
+                aria-label="Dia anterior"
+              >
+                <ChevronLeft size={15} />
+              </button>
+              <button
+                type="button"
+                className="btn btn-icon btn-ghost"
+                onClick={() => void loadNoteForDate(shiftIsoDate(date, 1))}
+                title="Próximo dia"
+                aria-label="Próximo dia"
+              >
+                <ChevronRight size={15} />
+              </button>
+            </div>
+
+            <div className="note-sheet-date-info" data-tauri-drag-region>
+              <h1 data-tauri-drag-region>{formatDateLongPtBr(date)}</h1>
+              <div className="note-sheet-meta" data-tauri-drag-region>
+                <span data-tauri-drag-region>{date}.md</span>
+                <span data-tauri-drag-region>·</span>
+                <span
+                  className={`save-badge save-badge--${saveStatus}`}
+                  data-tauri-drag-region
+                >
+                  {saveStatus === "salvando"
+                    ? "Salvando..."
+                    : saveStatus === "pendente"
+                      ? "Alterações não salvas"
+                      : "Salvo"}
+                </span>
               </div>
-            )}
-
-            {paperStyle === "notched-left" && (
-              <div className="paper-deco-notches-left">
-                {Array.from({ length: 9 }).map((_, idx) => (
-                  <span key={idx} className="paper-notch paper-notch--floating" />
-                ))}
-              </div>
-            )}
-
-            {paperStyle === "perforated-torn" && (
-              <div className="paper-deco-holes-left">
-                {Array.from({ length: 11 }).map((_, idx) => (
-                  <span key={idx} className="paper-hole-sm" />
-                ))}
-              </div>
-            )}
-
-            {paperStyle === "checklist" && (
-              <div className="paper-deco-check-col paper-deco-check-col--floating">
-                {Array.from({ length: 10 }).map((_, idx) => (
-                  <span key={idx} className="paper-check-sq" />
-                ))}
-              </div>
-            )}
-          </div>
-          {paperStyle === "curled" && <span className="paper-curl-corner" />}
-        </div>
-
-        {/* Data/Fita arrastável no topo (fora do clip-path — nunca cortada!) */}
-        {tapeStyle && (
-          <div
-            className={`washi-tape washi-tape--${tapeStyle} washi-tape--pos-${preferences.tapePosition} floating-paper-tape`}
-            data-tape-color={preferences.tapeColor}
-            data-tauri-drag-region
-            title="Arraste para mover o papel pela tela"
-          >
-            <span className="washi-tape-label" data-tauri-drag-region>
-              {dayNum} {monthShort} · {weekdayShort}
-            </span>
-          </div>
-        )}
-
-        {/* Cabeçalho discreto e arrastável do papel */}
-        <header className="floating-paper-header" data-tauri-drag-region>
-          <div className="floating-paper-date" data-tauri-drag-region>
-            <span
-              className={`floating-save-dot floating-save-dot--${saveStatus}`}
-              title={saveStatus === "salvando" ? "Salvando..." : "Salvo"}
-            />
-            <button
-              type="button"
-              className="paper-date-nav-btn"
-              onClick={() => void loadNoteForDate(shiftIsoDate(date, -1))}
-              title="Dia anterior"
-              aria-label="Dia anterior"
-            >
-              <ChevronLeft size={12} />
-            </button>
-            <span data-tauri-drag-region>{formatDateShortPtBr(date)}</span>
-            <button
-              type="button"
-              className="paper-date-nav-btn"
-              onClick={() => void loadNoteForDate(shiftIsoDate(date, 1))}
-              title="Próximo dia"
-              aria-label="Próximo dia"
-            >
-              <ChevronRight size={12} />
-            </button>
+            </div>
           </div>
 
-          <div className="floating-paper-tools">
+          <div className="note-sheet-actions">
+            <div className="segmented-control" role="group" aria-label="Modo da nota">
+              <button
+                type="button"
+                className={`seg-btn ${mode === "read" ? "active" : ""}`}
+                onClick={() => setMode("read")}
+              >
+                <Eye size={14} /> Ver
+              </button>
+              <button
+                type="button"
+                className={`seg-btn ${mode === "edit" ? "active" : ""}`}
+                onClick={() => setMode("edit")}
+              >
+                <Edit3 size={14} /> Editar
+              </button>
+            </div>
+
+            {!preferences.autoSave && (
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => void handleForceSave()}
+                disabled={saveStatus === "salvo"}
+              >
+                <Save size={14} /> Salvar
+              </button>
+            )}
+
             <button
               type="button"
-              className={`paper-tool-btn ${paperPickerOpen ? "active" : ""}`}
+              className={`btn btn-icon ${paperPickerOpen ? "btn-active" : "btn-ghost"}`}
               onClick={() => setPaperPickerOpen((v) => !v)}
               title="Trocar estilo ou cor do papel"
               aria-label="Trocar estilo ou cor do papel"
+              aria-expanded={paperPickerOpen}
             >
-              <Palette size={14} />
+              <Palette size={15} />
             </button>
+
             <button
               type="button"
-              className="paper-tool-btn"
-              onClick={handleInsertTimestamp}
-              title={`Inserir horário (${currentTimeHHMM()})`}
-              aria-label="Inserir horário atual"
-            >
-              <Clock size={14} />
-            </button>
-            <button
-              type="button"
-              className="paper-tool-btn"
-              onClick={() => void handleAttach()}
-              title="Anexar arquivo"
-              aria-label="Anexar arquivo"
-            >
-              <Paperclip size={14} />
-            </button>
-            <button
-              type="button"
-              className="paper-tool-btn"
-              onClick={() => void handleScreenshot()}
-              title="Capturar print"
-              aria-label="Capturar print"
-            >
-              <Camera size={14} />
-            </button>
-            <button
-              type="button"
-              className="paper-tool-btn"
+              className="btn"
               onClick={() => void handleExportMarkdown()}
-              title="Salvar Markdown (.md)"
-              aria-label="Salvar Markdown"
+              title="Exportar esta nota como arquivo .md"
             >
-              <Download size={14} />
+              <Download size={14} /> Markdown
             </button>
+
             <button
               type="button"
-              className="paper-tool-btn"
+              className="btn btn-primary"
               onClick={() => void handleExportPdf()}
-              title="Exportar PDF"
-              aria-label="Exportar PDF"
+              disabled={exportingPdf}
+              title="Imprimir ou exportar esta nota em PDF"
             >
-              <Printer size={14} />
+              <Printer size={14} /> {exportingPdf ? "Preparando..." : "PDF"}
             </button>
+
             <button
               type="button"
-              className="paper-tool-btn paper-tool-btn--close"
+              className="btn btn-icon btn-ghost"
               onClick={() => void handleClose()}
-              title="Fechar papel (Esc)"
-              aria-label="Fechar papel"
+              title="Fechar nota (Esc)"
+              aria-label="Fechar nota"
             >
-              <X size={15} />
+              <X size={16} />
             </button>
           </div>
         </header>
 
-        {/* Mini seletor rápido de papel e data no topo diretamente na folha */}
+        {/* Seletor rápido de estilo individual desta nota */}
         {paperPickerOpen && (
           <div className="floating-paper-picker">
-            <div className="floating-picker-group-label">Papel & Cor</div>
+            <div className="floating-picker-header-row">
+              <div className="floating-picker-group-label">
+                {savedNoteStyle ? "Estilo personalizado desta nota" : "Personalizar somente esta nota"}
+              </div>
+              {savedNoteStyle && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-compact"
+                  onClick={() => void handleResetNoteStyle()}
+                  title="Remover personalização individual e voltar a acompanhar o estilo padrão"
+                >
+                  Usar padrão
+                </button>
+              )}
+            </div>
             <div className="floating-picker-row">
-              {FLOATING_PAPER_STYLE_OPTIONS.map((opt) => (
+              {CONCRETE_PAPER_STYLE_OPTIONS.map((opt) => (
                 <button
                   key={opt.value}
                   type="button"
                   className={`floating-style-chip ${paperStyle === opt.value ? "active" : ""}`}
-                  onClick={() => updatePref("floatingPaperStyle", opt.value)}
+                  onClick={() => handleSelectPaperStyle(opt.value)}
                   title={opt.label}
                 >
                   <span className={`mini-paper-dot mini-paper-preview--${opt.value}`} />
@@ -534,7 +807,7 @@ export function FloatingPaperNote() {
                   type="button"
                   className={`floating-swatch-btn ${palette === pal.value ? "active" : ""}`}
                   style={{ background: pal.swatch }}
-                  onClick={() => updatePref("paperPalette", pal.value)}
+                  onClick={() => handleSelectPalette(pal.value)}
                   title={`Cor do papel: ${pal.label}`}
                   aria-label={`Cor do papel: ${pal.label}`}
                 />
@@ -544,14 +817,18 @@ export function FloatingPaperNote() {
             <div className="floating-picker-divider" />
             <div className="floating-picker-header-row">
               <span className="floating-picker-group-label">Data no topo</span>
-              {preferences.tapeStyle !== "none" && (
-                <div className="floating-pos-group" role="group" aria-label="Posição da data no topo">
+              {tapeStyle !== null && (
+                <div
+                  className="floating-pos-group"
+                  role="group"
+                  aria-label="Posição da data no topo"
+                >
                   {TAPE_POSITION_OPTIONS.map((pos) => (
                     <button
                       key={pos.value}
                       type="button"
-                      className={`floating-pos-btn ${preferences.tapePosition === pos.value ? "active" : ""}`}
-                      onClick={() => updatePref("tapePosition", pos.value)}
+                      className={`floating-pos-btn ${tapePosition === pos.value ? "active" : ""}`}
+                      onClick={() => handleSelectTapePosition(pos.value)}
                       title={`Posição: ${pos.label}`}
                     >
                       {pos.label[0]}
@@ -562,29 +839,34 @@ export function FloatingPaperNote() {
             </div>
 
             <div className="floating-picker-row">
-              {TAPE_STYLE_OPTIONS.map((opt) => (
-                <button
-                  key={opt.value}
-                  type="button"
-                  className={`floating-style-chip ${preferences.tapeStyle === opt.value ? "active" : ""}`}
-                  onClick={() => updatePref("tapeStyle", opt.value)}
-                  title={opt.label}
-                >
-                  <span className={`mini-tape-chip-preview mini-tape-preview--${opt.value}`} />
-                  <span>{opt.value === "none" ? "Oculta" : opt.label.split(" ")[0]}</span>
-                </button>
-              ))}
+              {TAPE_STYLE_OPTIONS.map((opt) => {
+                const isSelected = savedNoteStyle
+                  ? tapeStyleMatchesOption(tapeStyle, opt.value)
+                  : preferences.tapeStyle === opt.value;
+                return (
+                  <button
+                    key={opt.value}
+                    type="button"
+                    className={`floating-style-chip ${isSelected ? "active" : ""}`}
+                    onClick={() => handleSelectTapeStyle(opt.value)}
+                    title={opt.label}
+                  >
+                    <span className={`mini-tape-chip-preview mini-tape-preview--${opt.value}`} />
+                    <span>{opt.value === "none" ? "Oculta" : opt.label.split(" ")[0]}</span>
+                  </button>
+                );
+              })}
             </div>
 
-            {preferences.tapeStyle !== "none" && (
+            {tapeStyle !== null && (
               <div className="floating-picker-swatches">
                 {TAPE_COLOR_OPTIONS.map((col) => (
                   <button
                     key={col.value}
                     type="button"
-                    className={`floating-swatch-btn ${preferences.tapeColor === col.value ? "active" : ""}`}
+                    className={`floating-swatch-btn ${tapeColor === col.value ? "active" : ""}`}
                     style={{ background: col.swatch }}
-                    onClick={() => updatePref("tapeColor", col.value)}
+                    onClick={() => handleSelectTapeColor(col.value)}
                     title={`Cor da data: ${col.label}`}
                     aria-label={`Cor da data: ${col.label}`}
                   />
@@ -594,21 +876,130 @@ export function FloatingPaperNote() {
           </div>
         )}
 
-        {/* Área de escrita direto no papel */}
-        <div className="floating-paper-body">
-          <MarkdownEditor
-            date={date}
-            value={content}
-            onChange={handleChange}
-            tags={tags}
-            systemApps={systemApps}
-            onNotify={notify}
-            spellCheck={preferences.spellCheck}
-            placeholderText="Escreva livremente neste papel..."
-            focusSignal={focusSignal}
-          />
+        {/* Subbarra de dicas e ações rápidas de edição */}
+        {mode === "edit" && (
+          <div className="note-sheet-subbar">
+            <div className="note-sheet-hints">
+              <span>
+                <code>@</code> arquivo / app / snippet
+              </span>
+              <span>
+                <code>#</code> tag
+              </span>
+              <span>
+                <code>⌘V</code> colar imagem
+              </span>
+            </div>
+            <div className="note-sheet-edit-tools">
+              <button
+                type="button"
+                className="chip-btn"
+                onClick={handleInsertTimestamp}
+                title={`Inserir horário (${currentTimeHHMM()})`}
+              >
+                <Clock size={13} /> Horário
+              </button>
+              <button
+                type="button"
+                className="chip-btn"
+                onClick={() => void handleScreenshot()}
+                title="Capturar print da região (⌘⇧S)"
+              >
+                <Camera size={13} /> Print
+              </button>
+              <button
+                type="button"
+                className="chip-btn"
+                onClick={() => void handleAttach()}
+                title="Copiar e anexar arquivo à nota"
+              >
+                <Paperclip size={13} /> Anexar
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Corpo principal (leitura ou edição Markdown) */}
+        <div className="note-sheet-body">
+          {mode === "read" ? (
+            <div
+              className="note-reader-surface"
+              onDoubleClick={() => setMode("edit")}
+              title="Dê um duplo clique para editar"
+            >
+              {renderedReadHtml ? (
+                <div
+                  className="note-reader-content"
+                  dangerouslySetInnerHTML={{ __html: renderedReadHtml }}
+                />
+              ) : (
+                <div className="note-reader-empty">
+                  <p>Esta nota ainda está em branco.</p>
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => setMode("edit")}
+                  >
+                    <Edit3 size={15} /> Começar a escrever
+                  </button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <MarkdownEditor
+              date={date}
+              value={content}
+              onChange={handleChange}
+              tags={tags}
+              systemApps={systemApps}
+              onNotify={notify}
+              spellCheck={preferences.spellCheck}
+              focusSignal={focusSignal}
+            />
+          )}
         </div>
-      </div>
+
+        {/* Rodapé com exclusão segura e status de salvamento */}
+        <footer className="note-sheet-footer">
+          <div className="note-sheet-delete-area">
+            {confirmDelete ? (
+              <div className="inline-confirm" role="alert">
+                <span>Excluir a nota de {formatDateShortPtBr(date)}?</span>
+                <button
+                  type="button"
+                  className="btn btn-danger"
+                  onClick={() => void handleConfirmDelete()}
+                >
+                  Excluir
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => setConfirmDelete(false)}
+                >
+                  Cancelar
+                </button>
+              </div>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-ghost btn-subtle-danger"
+                onClick={() => setConfirmDelete(true)}
+              >
+                <Trash2 size={14} /> Excluir nota
+              </button>
+            )}
+          </div>
+
+          <div className="note-sheet-footer-tip">
+            {mode === "read"
+              ? "Dica: dê um duplo clique no texto para editar livremente"
+              : preferences.autoSave
+                ? "Salvamento automático ativo"
+                : "Lembre-se de clicar em Salvar ao concluir"}
+          </div>
+        </footer>
+      </section>
 
       {toast && (
         <div className="status-toast status-toast--mini" role="status" aria-live="polite">

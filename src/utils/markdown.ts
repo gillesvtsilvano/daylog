@@ -64,8 +64,12 @@ export function buildPrintableReportHtml(
   <meta charset="UTF-8" />
   <title>${escapeHtml(title)}</title>
   <style>
-    @page { margin: 18mm; }
-    * { box-sizing: border-box; }
+    @page { size: A4; margin: 14mm; }
+    * {
+      box-sizing: border-box;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
     body {
       font-family: ${fontFamily};
       color: #0f172a;
@@ -75,6 +79,13 @@ export function buildPrintableReportHtml(
       margin: 0 auto;
       padding: 24px;
       font-size: ${fontSize}px;
+    }
+    @media print {
+      body {
+        max-width: none;
+        margin: 0;
+        padding: 0;
+      }
     }
     .print-meta {
       font-size: 12px;
@@ -89,6 +100,11 @@ export function buildPrintableReportHtml(
     h3 { font-size: 1.1em; margin: 16px 0 6px; color: #4b433d; page-break-after: avoid; }
     p { margin: 0 0 10px; }
     ul, ol { padding-left: 22px; margin: 0 0 12px; }
+    ul:has(> li > input[type="checkbox"]) { list-style: none; padding-left: 4px; }
+    li:has(> input[type="checkbox"]) { display: flex; align-items: baseline; gap: 7px; }
+    table { width: 100%; border-collapse: collapse; margin: 12px 0; font-size: 0.94em; }
+    th, td { border: 1px solid #cbd5e1; padding: 6px 10px; text-align: left; }
+    th { background: #f8fafc; font-weight: 700; }
     blockquote {
       margin: 0 0 12px;
       padding: 6px 12px;
@@ -175,18 +191,26 @@ export function printHtmlAsPdf(printableHtml: string): void {
   iframe.style.border = "0";
   document.body.appendChild(iframe);
 
-  const doc = iframe.contentWindow?.document;
-  if (!doc || !iframe.contentWindow) {
+  const win = iframe.contentWindow;
+  const doc = win?.document;
+  if (!doc || !win) {
     iframe.remove();
     return;
   }
+
+  let triggered = false;
+  const triggerPrint = () => {
+    if (triggered) return;
+    triggered = true;
+    win.focus();
+    win.print();
+    setTimeout(() => iframe.remove(), 1500);
+  };
+
+  iframe.onload = triggerPrint;
   doc.open();
   doc.write(printableHtml);
   doc.close();
 
-  iframe.onload = () => {
-    iframe.contentWindow?.focus();
-    iframe.contentWindow?.print();
-    setTimeout(() => iframe.remove(), 1500);
-  };
+  setTimeout(triggerPrint, 250);
 }

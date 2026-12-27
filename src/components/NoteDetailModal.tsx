@@ -14,19 +14,20 @@ import {
 } from "lucide-react";
 import {
   exportMarkdownReportDialog,
+  exportPdfReportDialog,
   getNoteExport,
   isTauriRuntime,
 } from "../api/tauri";
 import type {
   ConcretePaperStyle,
   DaylogPreferences,
+  NotePaperPalette,
   SystemApp,
   TagCount,
 } from "../types";
 import { formatDateLongPtBr, formatDateShortPtBr } from "../utils/date";
 import {
   buildPrintableReportHtml,
-  printHtmlAsPdf,
   renderReportMarkdownToHtml,
 } from "../utils/markdown";
 import { resolveFontFamilyCss } from "../utils/preferences";
@@ -38,6 +39,7 @@ interface NoteDetailModalProps {
   content: string;
   saveStatus: "salvo" | "salvando" | "pendente";
   paperStyle: ConcretePaperStyle;
+  paperPalette: NotePaperPalette;
   preferences: DaylogPreferences;
   tags: TagCount[];
   systemApps: SystemApp[];
@@ -57,6 +59,7 @@ export function NoteDetailModal({
   content,
   saveStatus,
   paperStyle,
+  paperPalette,
   preferences,
   tags,
   systemApps,
@@ -168,7 +171,18 @@ export function NoteDetailModal({
         fontSizePx: preferences.fontSize,
         subtitle: formatDateLongPtBr(date),
       });
-      printHtmlAsPdf(printableHtml);
+      const result = await exportPdfReportDialog(
+        `daylog-${date}.pdf`,
+        printableHtml,
+        "Salvar nota em PDF"
+      );
+      if (result) {
+        onNotify(
+          result.mode === "saved"
+            ? `PDF salvo em ${result.path}`
+            : "Janela de impressão aberta — escolha 'Salvar como PDF'"
+        );
+      }
     } catch (err) {
       onNotify(`Erro ao exportar PDF: ${String(err)}`);
     } finally {
@@ -190,7 +204,7 @@ export function NoteDetailModal({
       ref={dialogRef}
       className="note-sheet-dialog"
       data-paper={paperStyle}
-      data-palette={preferences.paperPalette}
+      data-palette={paperPalette}
       aria-labelledby={titleId}
       {...({ closedby: "any" } as Record<string, string>)}
       onClose={onClose}

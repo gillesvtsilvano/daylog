@@ -131,6 +131,22 @@ export type NoteTapeColor =
 
 export type NoteTapePosition = "left" | "center" | "right";
 
+export interface NoteStyleSnapshot {
+  paperStyle: ConcretePaperStyle;
+  paperPalette: NotePaperPalette;
+  tapeStyle: ConcreteTapeStyle | null;
+  tapeColor: NoteTapeColor;
+  tapePosition: NoteTapePosition;
+  customized?: boolean;
+}
+
+export type NoteStyleMap = Record<string, NoteStyleSnapshot>;
+
+export interface NoteStylesState {
+  styles: NoteStyleMap;
+  existingDates: string[];
+}
+
 export type FontFamilyOption = "system" | "serif" | "handwritten" | "humanist" | "mono";
 export type OverlayTone = "light" | "warm" | "dark" | "auto";
 export type CardSizeOption = "compact" | "medium" | "large";
@@ -139,7 +155,6 @@ export type DefaultNoteMode = "read" | "edit";
 
 export interface DaylogPreferences {
   noteStyle: NotePaperStyle;
-  floatingPaperStyle: ConcretePaperStyle;
   paperPalette: NotePaperPalette;
   tapeStyle: NoteTapeStyle;
   tapeColor: NoteTapeColor;

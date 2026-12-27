@@ -1,5 +1,12 @@
 import { useEffect, useRef } from "react";
-import { EditorState, RangeSetBuilder, StateField, type Extension } from "@codemirror/state";
+import {
+  EditorSelection,
+  EditorState,
+  StateField,
+  type Extension,
+  type Range,
+  type StateCommand,
+} from "@codemirror/state";
 import {
   Decoration,
   type DecorationSet,
@@ -9,7 +16,7 @@ import {
   placeholder,
 } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
-import { markdown } from "@codemirror/lang-markdown";
+import { markdown, markdownKeymap, markdownLanguage } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
 import {
   autocompletion,
@@ -22,6 +29,7 @@ import {
   attachFileToNote,
   isTauriRuntime,
   openAttachmentExternally,
+  openExternalUrl,
   pickFileToAttach,
   readNoteAttachmentText,
   resolveNoteAssetUrl,
@@ -289,40 +297,312 @@ class ChipWidget extends WidgetType {
   }
 }
 
+class TaskCheckboxWidget extends WidgetType {
+  constructor(
+    readonly checked: boolean,
+    readonly bracketFrom: number
+  ) {
+    super();
+  }
+
+  eq(other: TaskCheckboxWidget): boolean {
+    return this.checked === other.checked && this.bracketFrom === other.bracketFrom;
+  }
+
+  toDOM(view: EditorView): HTMLElement {
+    const wrapper = document.createElement("span");
+    wrapper.className = "cm-lp-task-wrap";
+
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.className = "cm-lp-task-checkbox";
+    input.checked = this.checked;
+    input.setAttribute(
+      "aria-label",
+      this.checked ? "Marcar tarefa como pendente" : "Marcar tarefa como concluída"
+    );
+
+    input.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    });
+
+    input.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      const pos = this.bracketFrom;
+      const current = view.state.doc.sliceString(pos, pos + 3);
+      if (current === "[ ]" || current === "[x]" || current === "[X]") {
+        const next = this.checked ? "[ ]" : "[x]";
+        view.dispatch({
+          changes: { from: pos, to: pos + 3, insert: next },
+        });
+      }
+    });
+
+    wrapper.appendChild(input);
+    return wrapper;
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+class BulletWidget extends WidgetType {
+  constructor(readonly depth: number) {
+    super();
+  }
+
+  eq(other: BulletWidget): boolean {
+    return this.depth === other.depth;
+  }
+
+  toDOM(): HTMLElement {
+    const span = document.createElement("span");
+    span.className = "cm-lp-bullet";
+    span.setAttribute("aria-hidden", "true");
+    span.textContent = this.depth === 0 ? "•" : this.depth === 1 ? "◦" : "▪";
+    return span;
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
+class HrWidget extends WidgetType {
+  eq(): boolean {
+    return true;
+  }
+
+  toDOM(): HTMLElement {
+    const wrap = document.createElement("div");
+    wrap.className = "cm-lp-hr-wrap";
+    const hr = document.createElement("hr");
+    hr.className = "cm-lp-hr";
+    wrap.appendChild(hr);
+    return wrap;
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
+type TableAlignment = "left" | "center" | "right" | null;
+
+function parseMarkdownTableRow(line: string): string[] {
+  const trimmed = line.trim();
+  const stripped = trimmed.replace(/^\|/, "").replace(/\|$/, "");
+  return stripped.split("|").map((cell) => cell.trim());
+}
+
+function appendInlineTableCellNodes(parent: HTMLElement, text: string): void {
+  const tokenRe =
+    /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\*(?!\s)[^*\n]+(?<!\s)\*)/g;
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  while ((match = tokenRe.exec(text)) !== null) {
+    if (match.index > lastIdx) {
+      parent.appendChild(document.createTextNode(text.slice(lastIdx, match.index)));
+    }
+    const token = match[0];
+    if (token.startsWith("`")) {
+      const code = document.createElement("code");
+      code.className = "cm-lp-inline-code";
+      code.textContent = token.slice(1, -1);
+      parent.appendChild(code);
+    } else if (token.startsWith("**")) {
+      const strong = document.createElement("strong");
+      strong.textContent = token.slice(2, -2);
+      parent.appendChild(strong);
+    } else if (token.startsWith("~~")) {
+      const del = document.createElement("del");
+      del.textContent = token.slice(2, -2);
+      parent.appendChild(del);
+    } else if (token.startsWith("*")) {
+      const em = document.createElement("em");
+      em.textContent = token.slice(1, -1);
+      parent.appendChild(em);
+    }
+    lastIdx = match.index + token.length;
+  }
+  if (lastIdx < text.length) {
+    parent.appendChild(document.createTextNode(text.slice(lastIdx)));
+  }
+}
+
+class TableWidget extends WidgetType {
+  constructor(
+    readonly headers: string[],
+    readonly alignments: TableAlignment[],
+    readonly rows: string[][]
+  ) {
+    super();
+  }
+
+  eq(other: TableWidget): boolean {
+    return (
+      this.headers.length === other.headers.length &&
+      this.rows.length === other.rows.length &&
+      this.headers.every((h, i) => h === other.headers[i]) &&
+      this.alignments.every((a, i) => a === other.alignments[i]) &&
+      this.rows.every(
+        (r, ri) =>
+          r.length === other.rows[ri].length &&
+          r.every((cell, ci) => cell === other.rows[ri][ci])
+      )
+    );
+  }
+
+  toDOM(): HTMLElement {
+    const wrap = document.createElement("div");
+    wrap.className = "cm-lp-table-wrap";
+
+    const table = document.createElement("table");
+    table.className = "cm-lp-table";
+
+    const thead = document.createElement("thead");
+    const headRow = document.createElement("tr");
+    this.headers.forEach((header, idx) => {
+      const th = document.createElement("th");
+      const align = this.alignments[idx];
+      if (align) th.style.textAlign = align;
+      appendInlineTableCellNodes(th, header);
+      headRow.appendChild(th);
+    });
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+
+    if (this.rows.length > 0) {
+      const tbody = document.createElement("tbody");
+      for (const row of this.rows) {
+        const tr = document.createElement("tr");
+        for (let idx = 0; idx < this.headers.length; idx++) {
+          const td = document.createElement("td");
+          const align = this.alignments[idx];
+          if (align) td.style.textAlign = align;
+          appendInlineTableCellNodes(td, row[idx] ?? "");
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+      table.appendChild(tbody);
+    }
+
+    wrap.appendChild(table);
+    return wrap;
+  }
+
+  ignoreEvent(): boolean {
+    return false;
+  }
+}
+
+function selectionTouchesPrefix(
+  sel: { from: number; to: number; empty: boolean },
+  from: number,
+  to: number
+): boolean {
+  if (sel.empty) {
+    return sel.from >= from && sel.from < to;
+  }
+  return sel.from < to && sel.to > from;
+}
+
+function selectionTouchesInline(
+  sel: { from: number; to: number },
+  from: number,
+  to: number
+): boolean {
+  return sel.from <= to && sel.to >= from;
+}
+
+function overlapsAny(
+  intervals: ReadonlyArray<readonly [number, number]>,
+  from: number,
+  to: number
+): boolean {
+  for (const [iFrom, iTo] of intervals) {
+    if (from < iTo && to > iFrom) return true;
+  }
+  return false;
+}
+
+const TABLE_SEP_RE = /^\s*\|?(?:\s*:?-{3,}:?\s*\|)+\s*:?-{3,}:?\s*\|?\s*$/;
+const TABLE_SINGLE_COL_SEP_RE = /^\s*\|\s*:?-{3,}:?\s*\|\s*$/;
+const HR_RE = /^\s*(?:(?:-\s*){3,}|(?:\*\s*){3,}|(?:_\s*){3,})$/;
+
 export function buildLivePreviewDecorations(state: EditorState): DecorationSet {
-  const builder = new RangeSetBuilder<Decoration>();
   const doc = state.doc;
   const sel = state.selection.main;
   const cursorFromLine = doc.lineAt(sel.from).number;
   const cursorToLine = doc.lineAt(sel.to).number;
 
-  // Coletar todas as decorações com (from, to, deco) e ordenar antes de adicionar ao builder
-  const items: Array<{ from: number; to: number; deco: Decoration }> = [];
+  const ranges: Range<Decoration>[] = [];
+  const replacedIntervals: Array<[number, number]> = [];
 
-  // 1) Detectar blocos cercados de código (```lang ... ```)
+  const addReplace = (from: number, to: number, deco: Decoration): boolean => {
+    if (from >= to || overlapsAny(replacedIntervals, from, to)) return false;
+    replacedIntervals.push([from, to]);
+    ranges.push(deco.range(from, to));
+    return true;
+  };
+
+  const addMark = (
+    from: number,
+    to: number,
+    className: string,
+    attributes?: Record<string, string>
+  ) => {
+    if (from >= to) return;
+    ranges.push(
+      Decoration.mark(attributes ? { class: className, attributes } : { class: className }).range(
+        from,
+        to
+      )
+    );
+  };
+
+  // 1) Detectar blocos cercados de código (```lang ... ``` ou ~~~lang ... ~~~)
   const fencedRanges: Array<{ startLine: number; endLine: number; lang: string }> = [];
   let inFence = false;
   let fenceStart = 0;
   let fenceLang = "";
+  let fenceMarkerChar = "";
+  let fenceMarkerLen = 0;
+
   for (let ln = 1; ln <= doc.lines; ln++) {
     const text = doc.line(ln).text;
-    const trimmed = text.trimStart();
-    if (trimmed.startsWith("```")) {
+    const fenceMatch = /^\s*(`{3,}|~{3,})(.*)$/.exec(text);
+    if (fenceMatch) {
+      const marker = fenceMatch[1];
+      const rest = fenceMatch[2].trim();
       if (!inFence) {
         inFence = true;
         fenceStart = ln;
-        fenceLang = trimmed.slice(3).trim();
-      } else {
+        fenceMarkerChar = marker[0];
+        fenceMarkerLen = marker.length;
+        fenceLang = rest;
+      } else if (
+        marker[0] === fenceMarkerChar &&
+        marker.length >= fenceMarkerLen &&
+        rest === ""
+      ) {
         fencedRanges.push({ startLine: fenceStart, endLine: ln, lang: fenceLang });
         inFence = false;
       }
     }
   }
 
-  const linesInsideCollapsedFence = new Set<number>();
+  const linesInsideFence = new Set<number>();
   for (const fence of fencedRanges) {
     const cursorInFence =
       cursorFromLine <= fence.endLine && cursorToLine >= fence.startLine;
+    for (let ln = fence.startLine; ln <= fence.endLine; ln++) {
+      linesInsideFence.add(ln);
+    }
     if (!cursorInFence) {
       const fromPos = doc.line(fence.startLine).from;
       const toPos = doc.line(fence.endLine).to;
@@ -330,53 +610,92 @@ export function buildLivePreviewDecorations(state: EditorState): DecorationSet {
       for (let ln = fence.startLine + 1; ln < fence.endLine; ln++) {
         codeLines.push(doc.line(ln).text);
       }
-      for (let ln = fence.startLine; ln <= fence.endLine; ln++) {
-        linesInsideCollapsedFence.add(ln);
-      }
-      items.push({
-        from: fromPos,
-        to: toPos,
-        deco: Decoration.replace({
+      addReplace(
+        fromPos,
+        toPos,
+        Decoration.replace({
           widget: new CodeBlockWidget(codeLines.join("\n"), fence.lang),
           block: true,
-        }),
-      });
+        })
+      );
     } else {
       for (let ln = fence.startLine; ln <= fence.endLine; ln++) {
         const line = doc.line(ln);
-        items.push({
-          from: line.from,
-          to: line.from,
-          deco: Decoration.line({ class: "cm-lp-code-line" }),
-        });
+        ranges.push(Decoration.line({ class: "cm-lp-code-line" }).range(line.from));
       }
     }
   }
 
-  // 2) Percorrer linhas fora de blocos de código colapsados
+  // 2) Detectar tabelas Markdown GFM fora de blocos de código
+  const linesInsideTable = new Set<number>();
+  for (let ln = 1; ln < doc.lines; ln++) {
+    if (linesInsideFence.has(ln) || linesInsideFence.has(ln + 1)) continue;
+    const headerText = doc.line(ln).text;
+    const sepText = doc.line(ln + 1).text;
+    if (
+      headerText.includes("|") &&
+      (TABLE_SEP_RE.test(sepText) || TABLE_SINGLE_COL_SEP_RE.test(sepText))
+    ) {
+      const headers = parseMarkdownTableRow(headerText);
+      const sepCells = parseMarkdownTableRow(sepText);
+      if (headers.length > 0 && headers.length === sepCells.length) {
+        const alignments: TableAlignment[] = sepCells.map((cell) => {
+          const left = cell.startsWith(":");
+          const right = cell.endsWith(":");
+          if (left && right) return "center";
+          if (right) return "right";
+          if (left) return "left";
+          return null;
+        });
+        const rows: string[][] = [];
+        let endLn = ln + 1;
+        while (endLn + 1 <= doc.lines && !linesInsideFence.has(endLn + 1)) {
+          const nextText = doc.line(endLn + 1).text;
+          if (!nextText.trim() || !nextText.includes("|")) break;
+          rows.push(parseMarkdownTableRow(nextText));
+          endLn++;
+        }
+
+        const cursorInTable = cursorFromLine <= endLn && cursorToLine >= ln;
+        if (!cursorInTable) {
+          for (let tLn = ln; tLn <= endLn; tLn++) {
+            linesInsideTable.add(tLn);
+          }
+          addReplace(
+            doc.line(ln).from,
+            doc.line(endLn).to,
+            Decoration.replace({
+              widget: new TableWidget(headers, alignments, rows),
+              block: true,
+            })
+          );
+        }
+        ln = endLn;
+      }
+    }
+  }
+
+  // 3) Percorrer linhas fora de blocos de código e tabelas colapsadas
   const embedRe = /!\[([^\]]*)\]\(([^)]+)\)/g;
+  const inlineCodeRe = /`([^`\n]+)`/g;
   const fileLinkRe = /\[@arquivo:([^\]]+)\]\(([^)]+)\)/g;
   const appBracketRe = /@app\[([^\]]+)\]/g;
+  const linkRe = /(?<!!)\[([^\]\n]+)\]\(([^)\s]+)\)/g;
+  const boldItalicRe = /(\*\*\*|___)(?!\s)(.+?)(?<!\s)\1/g;
+  const boldRe =
+    /(?<!\*)(\*\*)(?!\*|\s)(.+?)(?<!\s)\1(?!\*)|(?<![\p{L}\p{N}_])(__)(?!_|\s)(.+?)(?<!\s)\3(?![\p{L}\p{N}_])/gu;
+  const strikeRe = /(~~)(?!\s)(.+?)(?<!\s)\1/g;
+  const italicRe =
+    /(?<!\*)(\*)(?!\*|\s)([^*\n]+?)(?<!\s)\1(?!\*)|(?<![\p{L}\p{N}_])(_)(?!_|\s)([^_\n]+?)(?<!\s)\3(?![\p{L}\p{N}_])/gu;
   const tagRe = /(^|[\s(\[,;])(#[\p{L}\p{N}_/-]{1,64})/gu;
 
   for (let ln = 1; ln <= doc.lines; ln++) {
-    if (linesInsideCollapsedFence.has(ln)) continue;
+    if (linesInsideFence.has(ln) || linesInsideTable.has(ln)) continue;
     const line = doc.line(ln);
     const text = line.text;
     const isCursorLine = ln >= cursorFromLine && ln <= cursorToLine;
 
-    // Cabeçalhos
-    const hMatch = /^(#{1,3})\s+/.exec(text);
-    if (hMatch) {
-      const level = hMatch[1].length;
-      items.push({
-        from: line.from,
-        to: line.from,
-        deco: Decoration.line({ class: `cm-lp-h${level}` }),
-      });
-    }
-
-    // Imagens e arquivos de código embarcados: ![alt](path)
+    // Imagens e arquivos de código embarcados em linha própria: ![alt](path)
     embedRe.lastIndex = 0;
     let m: RegExpExecArray | null;
     let lineReplacedByBlock = false;
@@ -391,78 +710,301 @@ export function buildLivePreviewDecorations(state: EditorState): DecorationSet {
         const widget = isImg
           ? new ImageEmbedWidget(alt, relPath)
           : new CodeBlockWidget("", codeLang, alt || relPath.split("/").pop(), relPath);
-        items.push({
-          from: line.from,
-          to: line.to,
-          deco: Decoration.replace({ widget, block: true }),
-        });
+        addReplace(line.from, line.to, Decoration.replace({ widget, block: true }));
         lineReplacedByBlock = true;
         break;
       }
     }
     if (lineReplacedByBlock) continue;
 
-    // [@arquivo:nome](assets/...)
-    if (!isCursorLine) {
-      fileLinkRe.lastIndex = 0;
-      while ((m = fileLinkRe.exec(text)) !== null) {
-        items.push({
-          from: line.from + m.index,
-          to: line.from + m.index + m[0].length,
-          deco: Decoration.replace({
-            widget: new ChipWidget(m[1], "file", m[2]),
-          }),
-        });
-      }
-
-      // @app[Nome]
-      appBracketRe.lastIndex = 0;
-      while ((m = appBracketRe.exec(text)) !== null) {
-        items.push({
-          from: line.from + m.index,
-          to: line.from + m.index + m[0].length,
-          deco: Decoration.replace({
-            widget: new ChipWidget(m[1], "app"),
-          }),
-        });
+    // Linha horizontal (---, ***, ___)
+    if (HR_RE.test(text)) {
+      if (!isCursorLine) {
+        addReplace(line.from, line.to, Decoration.replace({ widget: new HrWidget(), block: true }));
+        continue;
+      } else {
+        addMark(line.from, line.to, "cm-lp-md-mark");
+        continue;
       }
     }
 
-    // #tags
-    tagRe.lastIndex = 0;
-    while ((m = tagRe.exec(text)) !== null) {
-      const start = line.from + m.index + m[1].length;
-      const end = start + m[2].length;
-      items.push({
-        from: start,
-        to: end,
-        deco: Decoration.mark({ class: "cm-lp-tag" }),
+    let inlineStartOffset = 0;
+
+    // Cabeçalhos H1..H6 (# .. ######)
+    const hMatch = /^(#{1,6})(\s+)/.exec(text);
+    if (hMatch) {
+      const level = hMatch[1].length;
+      const prefixFrom = line.from;
+      const prefixTo = line.from + hMatch[0].length;
+      inlineStartOffset = hMatch[0].length;
+      ranges.push(Decoration.line({ class: `cm-lp-h${level}` }).range(line.from));
+      if (!selectionTouchesPrefix(sel, prefixFrom, prefixTo)) {
+        addReplace(prefixFrom, prefixTo, Decoration.replace({}));
+      } else {
+        addMark(prefixFrom, prefixFrom + level, "cm-lp-md-mark");
+      }
+    } else {
+      // Citação (> texto)
+      const quoteMatch = /^(\s*)(>(?:\s*>)*\s+)/.exec(text);
+      if (quoteMatch) {
+        const markerFrom = line.from + quoteMatch[1].length;
+        const markerTo = line.from + quoteMatch[0].length;
+        inlineStartOffset = quoteMatch[0].length;
+        ranges.push(Decoration.line({ class: "cm-lp-blockquote" }).range(line.from));
+        if (!selectionTouchesPrefix(sel, markerFrom, markerTo)) {
+          addReplace(markerFrom, markerTo, Decoration.replace({}));
+        } else {
+          addMark(markerFrom, markerTo, "cm-lp-md-mark");
+        }
+      } else {
+        // Lista de tarefas (- [ ] item / - [x] item)
+        const taskMatch = /^(\s*)([-*+]\s+\[([ xX])\])(\s+|$)/.exec(text);
+        if (taskMatch && (taskMatch[4].length > 0 || !isCursorLine)) {
+          const indentLen = taskMatch[1].length;
+          const markerText = taskMatch[2];
+          const checked = taskMatch[3].toLowerCase() === "x";
+          const hasTrailingSpace = taskMatch[4].length > 0;
+          const markerFrom = line.from + indentLen;
+          const markerTo = markerFrom + markerText.length + (hasTrailingSpace ? 1 : 0);
+          const bracketFrom = markerFrom + markerText.indexOf("[");
+          inlineStartOffset = indentLen + markerText.length + taskMatch[4].length;
+
+          ranges.push(
+            Decoration.line({
+              class: checked
+                ? "cm-lp-list-item cm-lp-task-item cm-lp-task-done"
+                : "cm-lp-list-item cm-lp-task-item",
+            }).range(line.from)
+          );
+
+          if (!selectionTouchesPrefix(sel, markerFrom, markerTo)) {
+            addReplace(
+              markerFrom,
+              markerTo,
+              Decoration.replace({ widget: new TaskCheckboxWidget(checked, bracketFrom) })
+            );
+          } else {
+            addMark(markerFrom, markerFrom + markerText.length, "cm-lp-md-mark");
+          }
+
+          if (checked && line.from + inlineStartOffset < line.to) {
+            addMark(line.from + inlineStartOffset, line.to, "cm-lp-task-done-text");
+          }
+        } else {
+          // Lista com marcadores (- item, * item, + item)
+          const bulletMatch = /^(\s*)([-*+])(\s+)/.exec(text);
+          if (bulletMatch) {
+            const indentLen = bulletMatch[1].length;
+            const depth = Math.floor(indentLen / 2);
+            const markerFrom = line.from + indentLen;
+            const markerTo = markerFrom + 2; // marcador + 1 espaço
+            inlineStartOffset = indentLen + 1 + bulletMatch[3].length;
+            ranges.push(Decoration.line({ class: "cm-lp-list-item" }).range(line.from));
+            if (!selectionTouchesPrefix(sel, markerFrom, markerTo)) {
+              addReplace(
+                markerFrom,
+                markerTo,
+                Decoration.replace({ widget: new BulletWidget(depth) })
+              );
+            } else {
+              addMark(markerFrom, markerFrom + 1, "cm-lp-md-mark");
+            }
+          } else {
+            // Lista numerada (1. item)
+            const orderedMatch = /^(\s*)(\d+\.)(\s+)/.exec(text);
+            if (orderedMatch) {
+              const markerFrom = line.from + orderedMatch[1].length;
+              const markerTo = markerFrom + orderedMatch[2].length;
+              inlineStartOffset = orderedMatch[0].length;
+              ranges.push(Decoration.line({ class: "cm-lp-list-item" }).range(line.from));
+              addMark(markerFrom, markerTo, "cm-lp-ordered-mark");
+            }
+          }
+        }
+      }
+    }
+
+    // Formatação inline no conteúdo da linha
+    const inlineText = text.slice(inlineStartOffset);
+    const base = line.from + inlineStartOffset;
+    const excludedInline: Array<[number, number]> = [];
+
+    // a) Código inline (`code`)
+    inlineCodeRe.lastIndex = 0;
+    while ((m = inlineCodeRe.exec(inlineText)) !== null) {
+      const from = base + m.index;
+      const to = from + m[0].length;
+      excludedInline.push([from, to]);
+      addMark(from + 1, to - 1, "cm-lp-inline-code");
+      if (!selectionTouchesInline(sel, from, to)) {
+        addReplace(from, from + 1, Decoration.replace({}));
+        addReplace(to - 1, to, Decoration.replace({}));
+      } else {
+        addMark(from, from + 1, "cm-lp-md-mark");
+        addMark(to - 1, to, "cm-lp-md-mark");
+      }
+    }
+
+    // b) [@arquivo:nome](assets/...)
+    fileLinkRe.lastIndex = 0;
+    while ((m = fileLinkRe.exec(inlineText)) !== null) {
+      const from = base + m.index;
+      const to = from + m[0].length;
+      if (overlapsAny(excludedInline, from, to)) continue;
+      excludedInline.push([from, to]);
+      if (!selectionTouchesInline(sel, from, to)) {
+        addReplace(
+          from,
+          to,
+          Decoration.replace({ widget: new ChipWidget(m[1], "file", m[2]) })
+        );
+      } else {
+        addMark(from, to, "cm-lp-md-mark");
+      }
+    }
+
+    // c) @app[Nome]
+    appBracketRe.lastIndex = 0;
+    while ((m = appBracketRe.exec(inlineText)) !== null) {
+      const from = base + m.index;
+      const to = from + m[0].length;
+      if (overlapsAny(excludedInline, from, to)) continue;
+      excludedInline.push([from, to]);
+      if (!selectionTouchesInline(sel, from, to)) {
+        addReplace(from, to, Decoration.replace({ widget: new ChipWidget(m[1], "app") }));
+      } else {
+        addMark(from, to, "cm-lp-md-mark");
+      }
+    }
+
+    // d) Links Markdown ([texto](url))
+    linkRe.lastIndex = 0;
+    while ((m = linkRe.exec(inlineText)) !== null) {
+      const from = base + m.index;
+      const to = from + m[0].length;
+      if (overlapsAny(excludedInline, from, to)) continue;
+      const label = m[1];
+      const url = m[2];
+      const labelFrom = from + 1;
+      const labelTo = labelFrom + label.length;
+      excludedInline.push([from, labelFrom], [labelTo, to]);
+      addMark(labelFrom, labelTo, "cm-lp-link", {
+        "data-href": url,
+        title: `⌘+Clique para abrir: ${url}`,
       });
-    }
-  }
-
-  // Ordenar por `from`, depois `to`
-  items.sort((a, b) => a.from - b.from || a.to - b.to);
-
-  // Evitar sobreposições
-  let lastEnd = -1;
-  for (const item of items) {
-    if (item.from === item.to) {
-      if (item.from >= lastEnd) {
-        builder.add(item.from, item.to, item.deco);
+      if (!selectionTouchesInline(sel, from, to)) {
+        addReplace(from, labelFrom, Decoration.replace({}));
+        addReplace(labelTo, to, Decoration.replace({}));
+      } else {
+        addMark(from, labelFrom, "cm-lp-md-mark");
+        addMark(labelTo, to, "cm-lp-md-mark");
       }
-    } else if (item.from >= lastEnd) {
-      builder.add(item.from, item.to, item.deco);
-      lastEnd = item.to;
+    }
+
+    // e) Negrito + Itálico (***texto*** ou ___texto___)
+    boldItalicRe.lastIndex = 0;
+    while ((m = boldItalicRe.exec(inlineText)) !== null) {
+      const from = base + m.index;
+      const to = from + m[0].length;
+      if (
+        overlapsAny(excludedInline, from, from + 3) ||
+        overlapsAny(excludedInline, to - 3, to)
+      ) {
+        continue;
+      }
+      excludedInline.push([from, from + 3], [to - 3, to]);
+      addMark(from + 3, to - 3, "cm-lp-bold-italic");
+      if (!selectionTouchesInline(sel, from, to)) {
+        addReplace(from, from + 3, Decoration.replace({}));
+        addReplace(to - 3, to, Decoration.replace({}));
+      } else {
+        addMark(from, from + 3, "cm-lp-md-mark");
+        addMark(to - 3, to, "cm-lp-md-mark");
+      }
+    }
+
+    // f) Negrito (**texto** ou __texto__)
+    boldRe.lastIndex = 0;
+    while ((m = boldRe.exec(inlineText)) !== null) {
+      const from = base + m.index;
+      const to = from + m[0].length;
+      if (
+        overlapsAny(excludedInline, from, from + 2) ||
+        overlapsAny(excludedInline, to - 2, to)
+      ) {
+        continue;
+      }
+      excludedInline.push([from, from + 2], [to - 2, to]);
+      addMark(from + 2, to - 2, "cm-lp-bold");
+      if (!selectionTouchesInline(sel, from, to)) {
+        addReplace(from, from + 2, Decoration.replace({}));
+        addReplace(to - 2, to, Decoration.replace({}));
+      } else {
+        addMark(from, from + 2, "cm-lp-md-mark");
+        addMark(to - 2, to, "cm-lp-md-mark");
+      }
+    }
+
+    // g) Tachado (~~texto~~)
+    strikeRe.lastIndex = 0;
+    while ((m = strikeRe.exec(inlineText)) !== null) {
+      const from = base + m.index;
+      const to = from + m[0].length;
+      if (
+        overlapsAny(excludedInline, from, from + 2) ||
+        overlapsAny(excludedInline, to - 2, to)
+      ) {
+        continue;
+      }
+      excludedInline.push([from, from + 2], [to - 2, to]);
+      addMark(from + 2, to - 2, "cm-lp-strike");
+      if (!selectionTouchesInline(sel, from, to)) {
+        addReplace(from, from + 2, Decoration.replace({}));
+        addReplace(to - 2, to, Decoration.replace({}));
+      } else {
+        addMark(from, from + 2, "cm-lp-md-mark");
+        addMark(to - 2, to, "cm-lp-md-mark");
+      }
+    }
+
+    // h) Itálico (*texto* ou _texto_)
+    italicRe.lastIndex = 0;
+    while ((m = italicRe.exec(inlineText)) !== null) {
+      const from = base + m.index;
+      const to = from + m[0].length;
+      if (
+        overlapsAny(excludedInline, from, from + 1) ||
+        overlapsAny(excludedInline, to - 1, to)
+      ) {
+        continue;
+      }
+      excludedInline.push([from, from + 1], [to - 1, to]);
+      addMark(from + 1, to - 1, "cm-lp-italic");
+      if (!selectionTouchesInline(sel, from, to)) {
+        addReplace(from, from + 1, Decoration.replace({}));
+        addReplace(to - 1, to, Decoration.replace({}));
+      } else {
+        addMark(from, from + 1, "cm-lp-md-mark");
+        addMark(to - 1, to, "cm-lp-md-mark");
+      }
+    }
+
+    // i) #tags
+    tagRe.lastIndex = 0;
+    while ((m = tagRe.exec(inlineText)) !== null) {
+      const start = base + m.index + m[1].length;
+      const end = start + m[2].length;
+      if (overlapsAny(excludedInline, start, end)) continue;
+      addMark(start, end, "cm-lp-tag");
     }
   }
 
-  return builder.finish();
+  return Decoration.set(ranges, true);
 }
 
 /**
  * StateField obrigatório no CodeMirror 6 para decorações `block: true`
- * (imagens embarcadas, prints e blocos de código cercados).
+ * (imagens embarcadas, prints, tabelas, divisores e blocos de código cercados).
  * ViewPlugins lançam erro ao fornecer decorações de bloco.
  */
 export const livePreviewField = StateField.define<DecorationSet>({
@@ -477,6 +1019,44 @@ export const livePreviewField = StateField.define<DecorationSet>({
   },
   provide: (f) => EditorView.decorations.from(f),
 });
+
+function toggleInlineWrap(marker: string): StateCommand {
+  return ({ state, dispatch }) => {
+    const sel = state.selection.main;
+    const len = marker.length;
+    const before = state.doc.sliceString(Math.max(0, sel.from - len), sel.from);
+    const after = state.doc.sliceString(sel.to, Math.min(state.doc.length, sel.to + len));
+
+    if (before === marker && after === marker) {
+      dispatch(
+        state.update({
+          changes: [
+            { from: sel.from - len, to: sel.from, insert: "" },
+            { from: sel.to, to: sel.to + len, insert: "" },
+          ],
+          selection: EditorSelection.range(sel.from - len, sel.to - len),
+        })
+      );
+      return true;
+    }
+
+    const selected = state.doc.sliceString(sel.from, sel.to);
+    dispatch(
+      state.update({
+        changes: { from: sel.from, to: sel.to, insert: `${marker}${selected}${marker}` },
+        selection: EditorSelection.range(sel.from + len, sel.to + len),
+      })
+    );
+    return true;
+  };
+}
+
+const markdownFormatKeymap = keymap.of([
+  { key: "Mod-b", run: toggleInlineWrap("**") },
+  { key: "Mod-i", run: toggleInlineWrap("*") },
+  { key: "Mod-Shift-x", run: toggleInlineWrap("~~") },
+  { key: "Mod-`", run: toggleInlineWrap("`") },
+]);
 
 interface MarkdownEditorProps {
   date: string;
@@ -593,7 +1173,20 @@ export function MarkdownEditor({
       return null;
     };
 
-    const pasteAndDropHandlers: Extension = EditorView.domEventHandlers({
+    const editorDomHandlers: Extension = EditorView.domEventHandlers({
+      click(event) {
+        if (!(event.metaKey || event.ctrlKey)) return false;
+        const target = event.target as HTMLElement | null;
+        const linkEl = target?.closest<HTMLElement>(".cm-lp-link[data-href]");
+        const href = linkEl?.getAttribute("data-href");
+        if (href) {
+          event.preventDefault();
+          event.stopPropagation();
+          void openExternalUrl(href);
+          return true;
+        }
+        return false;
+      },
       paste(event, view) {
         const items = event.clipboardData?.items;
         if (!items) return false;
@@ -637,8 +1230,9 @@ export function MarkdownEditor({
       doc: value,
       extensions: [
         history(),
-        keymap.of([...defaultKeymap, ...historyKeymap]),
-        markdown({ codeLanguages: languages }),
+        markdown({ base: markdownLanguage, codeLanguages: languages, addKeymap: false }),
+        markdownFormatKeymap,
+        keymap.of([...markdownKeymap, ...defaultKeymap, ...historyKeymap]),
         EditorView.lineWrapping,
         placeholder(
           placeholderText ??
@@ -649,7 +1243,7 @@ export function MarkdownEditor({
           activateOnTyping: true,
         }),
         livePreviewField,
-        pasteAndDropHandlers,
+        editorDomHandlers,
         EditorView.contentAttributes.of({
           spellcheck: spellCheck ? "true" : "false",
           lang: "pt-BR",

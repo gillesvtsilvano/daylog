@@ -1,6 +1,7 @@
 mod apps;
 mod capture;
 mod db;
+mod pdf;
 mod reports;
 mod vault;
 
@@ -8,6 +9,7 @@ use apps::{list_installed_apps, SystemApp};
 use capture::capture_screenshot;
 use chrono::{Datelike, Local};
 use db::{extract_title_and_preview, AppCount, IndexDb, NoteFilter, NoteSummary, TagCount};
+use pdf::{export_html_to_pdf, PrintJobStore};
 use reports::{
     expand_embeds_for_export, export_markdown_report, generate_report, ReportRequest, ReportResult,
 };
@@ -15,23 +17,25 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::{
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Emitter, Manager, PhysicalPosition, PhysicalSize, State, WebviewUrl, WebviewWindowBuilder,
+    Emitter, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindowBuilder,
     WindowEvent,
 };
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 use vault::{
-    copy_file_to_note_assets, default_vault_path, delete_note_file, ensure_vault_dirs,
-    read_attachment_text, read_note_file, resolve_asset_path, save_base64_image, write_note_file,
-    AttachmentResult, VaultConfig,
+    copy_file_to_note_assets, default_vault_path, delete_note_file, ensure_note_styles_map,
+    ensure_vault_dirs, list_disk_note_dates, read_attachment_text, read_note_file,
+    read_note_styles, remove_note_style, replace_note_styles_map, resolve_asset_path,
+    save_base64_image, upsert_note_style,
+    upsert_note_styles_map, write_note_file, AttachmentResult, NoteStyleSnapshot, VaultConfig,
 };
 
-const PAPER_LOGICAL_WIDTH: f64 = 480.0;
-const PAPER_LOGICAL_HEIGHT: f64 = 540.0;
+const PAPER_LOGICAL_WIDTH: f64 = 720.0;
+const PAPER_LOGICAL_HEIGHT: f64 = 640.0;
 const PAPER_CASCADE_LOGICAL_STEP: f64 = 32.0;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -52,6 +56,23 @@ struct AppState {
     paper_window_dates: Mutex<HashMap<String, String>>,
     programmatic_moves: Mutex<HashMap<String, (i32, i32)>>,
     paper_seq: AtomicU64,
+    overlay_open: AtomicBool,
+    overlay_seq: AtomicU64,
+    print_jobs: PrintJobStore,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OverlayStatePayload {
+    open: bool,
+    seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NoteStylesState {
+    styles: HashMap<String, NoteStyleSnapshot>,
+    existing_dates: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -210,12 +231,100 @@ fn save_note(state: State<AppState>, date: String, content: String) -> Result<()
 }
 
 #[tauri::command]
-fn delete_note(state: State<AppState>, date: String) -> Result<(), String> {
+fn delete_note(app: tauri::AppHandle, state: State<AppState>, date: String) -> Result<(), String> {
     let root = state.vault_root.lock().map_err(|e| e.to_string())?;
     delete_note_file(&root, &date)?;
+    let (styles, changed) = remove_note_style(&root, &date)?;
     let mut db = state.db.lock().map_err(|e| e.to_string())?;
     db.delete_note(&date)?;
+    if changed {
+        let _ = app.emit("daylog:note-styles-updated", &styles);
+    }
     Ok(())
+}
+
+#[tauri::command]
+fn get_note_styles(state: State<AppState>) -> Result<NoteStylesState, String> {
+    let root = state.vault_root.lock().map_err(|e| e.to_string())?;
+    let styles = read_note_styles(&root)?;
+    let existing_dates = list_disk_note_dates(&root)?;
+    Ok(NoteStylesState {
+        styles,
+        existing_dates,
+    })
+}
+
+#[tauri::command]
+fn save_note_style(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    date: String,
+    style: NoteStyleSnapshot,
+    only_if_missing: Option<bool>,
+) -> Result<HashMap<String, NoteStyleSnapshot>, String> {
+    let root = state.vault_root.lock().map_err(|e| e.to_string())?;
+    let (styles, changed) =
+        upsert_note_style(&root, &date, style, only_if_missing.unwrap_or(false))?;
+    if changed {
+        let _ = app.emit("daylog:note-styles-updated", &styles);
+    }
+    Ok(styles)
+}
+
+#[tauri::command]
+fn ensure_note_styles(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    styles: HashMap<String, NoteStyleSnapshot>,
+) -> Result<HashMap<String, NoteStyleSnapshot>, String> {
+    let root = state.vault_root.lock().map_err(|e| e.to_string())?;
+    let (merged, changed) = ensure_note_styles_map(&root, styles)?;
+    if changed {
+        let _ = app.emit("daylog:note-styles-updated", &merged);
+    }
+    Ok(merged)
+}
+
+#[tauri::command]
+fn delete_note_style(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    date: String,
+) -> Result<HashMap<String, NoteStyleSnapshot>, String> {
+    let root = state.vault_root.lock().map_err(|e| e.to_string())?;
+    let (styles, changed) = remove_note_style(&root, &date)?;
+    if changed {
+        let _ = app.emit("daylog:note-styles-updated", &styles);
+    }
+    Ok(styles)
+}
+
+#[tauri::command]
+fn replace_note_styles(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    styles: HashMap<String, NoteStyleSnapshot>,
+) -> Result<HashMap<String, NoteStyleSnapshot>, String> {
+    let root = state.vault_root.lock().map_err(|e| e.to_string())?;
+    let (merged, changed) = replace_note_styles_map(&root, styles)?;
+    if changed {
+        let _ = app.emit("daylog:note-styles-updated", &merged);
+    }
+    Ok(merged)
+}
+
+#[tauri::command]
+fn save_note_styles(
+    app: tauri::AppHandle,
+    state: State<AppState>,
+    styles: HashMap<String, NoteStyleSnapshot>,
+) -> Result<HashMap<String, NoteStyleSnapshot>, String> {
+    let root = state.vault_root.lock().map_err(|e| e.to_string())?;
+    let (merged, changed) = upsert_note_styles_map(&root, styles)?;
+    if changed {
+        let _ = app.emit("daylog:note-styles-updated", &merged);
+    }
+    Ok(merged)
 }
 
 #[tauri::command]
@@ -363,12 +472,18 @@ async fn take_screenshot(
     for label in &previously_visible {
         if label != &caller_label {
             if let Some(win) = app.get_webview_window(label) {
+                if label == "main" {
+                    fit_overlay_to_monitor(&win);
+                }
                 let _ = win.show();
             }
         }
     }
     if previously_visible.contains(&caller_label) {
         if let Some(win) = app.get_webview_window(&caller_label) {
+            if caller_label == "main" {
+                fit_overlay_to_monitor(&win);
+            }
             let _ = win.show();
             let _ = win.unminimize();
             let _ = win.set_focus();
@@ -424,7 +539,61 @@ fn save_html_report(html: String, dest_path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn hide_overlay(app: tauri::AppHandle) {
+async fn save_pdf_report(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    html: String,
+    dest_path: String,
+) -> Result<String, String> {
+    export_html_to_pdf(&app, &state.print_jobs, html, PathBuf::from(dest_path)).await
+}
+
+#[tauri::command]
+fn get_overlay_state(state: State<AppState>) -> OverlayStatePayload {
+    OverlayStatePayload {
+        open: state.overlay_open.load(Ordering::SeqCst),
+        seq: state.overlay_seq.load(Ordering::SeqCst),
+    }
+}
+
+fn schedule_overlay_hide_failsafe(app: &tauri::AppHandle, seq: u64) {
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(320));
+        let state = app_handle.state::<AppState>();
+        if !state.overlay_open.load(Ordering::SeqCst)
+            && state.overlay_seq.load(Ordering::SeqCst) == seq
+        {
+            if let Some(win) = app_handle.get_webview_window("main") {
+                let _ = win.hide();
+            }
+        }
+    });
+}
+
+#[tauri::command]
+fn begin_hide_overlay(app: tauri::AppHandle, state: State<AppState>) -> u64 {
+    let seq = state.overlay_seq.fetch_add(1, Ordering::SeqCst) + 1;
+    state.overlay_open.store(false, Ordering::SeqCst);
+    schedule_overlay_hide_failsafe(&app, seq);
+    seq
+}
+
+#[tauri::command]
+fn hide_overlay(app: tauri::AppHandle, state: State<AppState>, seq: Option<u64>) {
+    match seq {
+        Some(expected_seq) => {
+            if state.overlay_open.load(Ordering::SeqCst)
+                || state.overlay_seq.load(Ordering::SeqCst) != expected_seq
+            {
+                return;
+            }
+        }
+        None => {
+            state.overlay_seq.fetch_add(1, Ordering::SeqCst);
+            state.overlay_open.store(false, Ordering::SeqCst);
+        }
+    }
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.hide();
     }
@@ -468,27 +637,124 @@ fn open_paper_note(app: tauri::AppHandle, date: Option<String>) {
     open_paper_note_window(&app, &target_date, false);
 }
 
+#[cfg(target_os = "macos")]
+fn apply_macos_fullscreen_overlay_on_main(win: &tauri::WebviewWindow) {
+    use objc2_app_kit::{
+        NSEvent, NSScreen, NSStatusWindowLevel, NSWindow, NSWindowCollectionBehavior,
+    };
+    use objc2_foundation::MainThreadMarker;
+
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    let Ok(ptr) = win.ns_window() else {
+        return;
+    };
+    unsafe {
+        let ns_win = &*(ptr as *const NSWindow);
+        // Fica acima da barra de menus (NSMainMenuWindowLevel=24 / NSStatusWindowLevel=25)
+        // e do Dock (NSDockWindowLevel=20), mantendo popups nativos (<select>, level 101) visíveis.
+        ns_win.setLevel(NSStatusWindowLevel + 1);
+        ns_win.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::Stationary
+                | NSWindowCollectionBehavior::IgnoresCycle,
+        );
+
+        let mouse = NSEvent::mouseLocation();
+        let screens = NSScreen::screens(mtm);
+        let target_screen = screens
+            .iter()
+            .find(|s| {
+                let f = s.frame();
+                mouse.x >= f.origin.x
+                    && mouse.x < f.origin.x + f.size.width
+                    && mouse.y >= f.origin.y
+                    && mouse.y < f.origin.y + f.size.height
+            })
+            .or_else(|| {
+                screens.iter().find(|s| {
+                    let f = s.frame();
+                    mouse.x >= f.origin.x
+                        && mouse.x <= f.origin.x + f.size.width
+                        && mouse.y >= f.origin.y
+                        && mouse.y <= f.origin.y + f.size.height
+                })
+            })
+            .or_else(|| ns_win.screen())
+            .or_else(|| NSScreen::mainScreen(mtm));
+
+        if let Some(screen) = target_screen {
+            let full_frame = screen.frame();
+            ns_win.setFrame_display(full_frame, true);
+        }
+    }
+}
+
 fn fit_overlay_to_monitor(win: &tauri::WebviewWindow) {
-    let monitor = win
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| win.primary_monitor().ok().flatten());
-    if let Some(mon) = monitor {
-        let area = mon.work_area();
-        let _ = win.set_position(PhysicalPosition::new(area.position.x, area.position.y));
-        let _ = win.set_size(PhysicalSize::new(area.size.width, area.size.height));
+    #[cfg(target_os = "macos")]
+    {
+        let win_clone = win.clone();
+        let _ = win.run_on_main_thread(move || {
+            apply_macos_fullscreen_overlay_on_main(&win_clone);
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let monitor = win
+            .current_monitor()
+            .ok()
+            .flatten()
+            .or_else(|| win.primary_monitor().ok().flatten());
+        if let Some(mon) = monitor {
+            let pos = mon.position();
+            let size = mon.size();
+            let _ = win.set_position(PhysicalPosition::new(pos.x, pos.y));
+            let _ = win.set_size(tauri::PhysicalSize::new(size.width, size.height));
+        }
     }
 }
 
 fn show_overlay_window(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    let seq = state.overlay_seq.fetch_add(1, Ordering::SeqCst) + 1;
+    state.overlay_open.store(true, Ordering::SeqCst);
+
     if let Some(win) = app.get_webview_window("main") {
-        fit_overlay_to_monitor(&win);
-        let _ = win.show();
-        let _ = win.unminimize();
-        let _ = win.set_focus();
-        let _ = app.emit("daylog:overlay-opened", ());
+        let payload = OverlayStatePayload { open: true, seq };
+        #[cfg(target_os = "macos")]
+        {
+            let app_handle = app.clone();
+            let win_clone = win.clone();
+            let _ = win.run_on_main_thread(move || {
+                apply_macos_fullscreen_overlay_on_main(&win_clone);
+                let _ = win_clone.show();
+                let _ = win_clone.unminimize();
+                let _ = win_clone.set_focus();
+                let _ = app_handle.emit_to("main", "daylog:overlay-show", payload);
+                let _ = app_handle.emit("daylog:overlay-opened", ());
+            });
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            fit_overlay_to_monitor(&win);
+            let _ = win.show();
+            let _ = win.unminimize();
+            let _ = win.set_focus();
+            let _ = app.emit_to("main", "daylog:overlay-show", payload);
+            let _ = app.emit("daylog:overlay-opened", ());
+        }
     }
+}
+
+fn request_hide_overlay_window(app: &tauri::AppHandle) {
+    let state = app.state::<AppState>();
+    let seq = state.overlay_seq.fetch_add(1, Ordering::SeqCst) + 1;
+    state.overlay_open.store(false, Ordering::SeqCst);
+    let payload = OverlayStatePayload { open: false, seq };
+    let _ = app.emit_to("main", "daylog:overlay-hide", payload);
+    schedule_overlay_hide_failsafe(app, seq);
 }
 
 fn pick_monitor_for_point(
@@ -584,7 +850,7 @@ fn open_paper_note_window(app: &tauri::AppHandle, date: &str, toggle_if_focused:
         match WebviewWindowBuilder::new(app, &label, WebviewUrl::App(url.into()))
             .title("Daylog — Nova Nota")
             .inner_size(PAPER_LOGICAL_WIDTH, PAPER_LOGICAL_HEIGHT)
-            .min_inner_size(340.0, 360.0)
+            .min_inner_size(420.0, 400.0)
             .visible(false)
             .decorations(false)
             .transparent(true)
@@ -657,13 +923,17 @@ fn open_paper_note_window(app: &tauri::AppHandle, date: &str, toggle_if_focused:
 }
 
 fn toggle_overlay_window(app: &tauri::AppHandle) {
-    if let Some(win) = app.get_webview_window("main") {
-        let visible = win.is_visible().unwrap_or(false);
-        if visible {
-            let _ = win.hide();
-        } else {
-            show_overlay_window(app);
-        }
+    let state = app.state::<AppState>();
+    let is_open = state.overlay_open.load(Ordering::SeqCst);
+    let win_visible = app
+        .get_webview_window("main")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+
+    if is_open && win_visible {
+        request_hide_overlay_window(app);
+    } else {
+        show_overlay_window(app);
     }
 }
 
@@ -673,6 +943,26 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+        .register_uri_scheme_protocol("daylog-print", |ctx, req| {
+            let id = req.uri().path().trim_start_matches('/');
+            let html = ctx
+                .app_handle()
+                .state::<AppState>()
+                .print_jobs
+                .get(id);
+            match html {
+                Some(body) => tauri::http::Response::builder()
+                    .status(200)
+                    .header("Content-Type", "text/html; charset=utf-8")
+                    .body(body.into_bytes())
+                    .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
+                None => tauri::http::Response::builder()
+                    .status(404)
+                    .header("Content-Type", "text/plain; charset=utf-8")
+                    .body(b"Not found".to_vec())
+                    .unwrap_or_else(|_| tauri::http::Response::new(Vec::new())),
+            }
+        })
         .setup(|app| {
             // No macOS, executa exclusivamente na barra de menus (sem ícone no Dock)
             #[cfg(target_os = "macos")]
@@ -700,7 +990,14 @@ pub fn run() {
                 paper_window_dates: Mutex::new(HashMap::new()),
                 programmatic_moves: Mutex::new(HashMap::new()),
                 paper_seq: AtomicU64::new(0),
+                overlay_open: AtomicBool::new(false),
+                overlay_seq: AtomicU64::new(0),
+                print_jobs: PrintJobStore::new(),
             });
+
+            if let Some(main_win) = app.get_webview_window("main") {
+                fit_overlay_to_monitor(&main_win);
+            }
 
             // Ícone na barra de menus (System Tray)
             let toggle_item =
@@ -736,7 +1033,9 @@ pub fn run() {
                 ],
             )?;
 
-            let mut tray_builder = TrayIconBuilder::new()
+            let tray_icon = tauri::include_image!("icons/tray-icon.png");
+            let tray_builder = TrayIconBuilder::new()
+                .icon(tray_icon)
                 .menu(&menu)
                 .show_menu_on_left_click(false)
                 .tooltip("Daylog — Clique para abrir o mural de notas")
@@ -767,9 +1066,6 @@ pub fn run() {
                     _ => {}
                 });
 
-            if let Some(icon) = app.default_window_icon() {
-                tray_builder = tray_builder.icon(icon.clone());
-            }
             let _ = tray_builder.build(app);
 
             // Atalhos globais (não fatais caso já estejam em uso por outro app)
@@ -850,6 +1146,11 @@ pub fn run() {
                         }
                     };
                 }
+                WindowEvent::Destroyed if label.starts_with("pdf-") => {
+                    let app = window.app_handle();
+                    let state = app.state::<AppState>();
+                    state.print_jobs.remove(&label);
+                }
                 WindowEvent::CloseRequested { api, .. } => {
                     let app = window.app_handle();
                     let state = app.state::<AppState>();
@@ -865,7 +1166,10 @@ pub fn run() {
                         }
                     }
                     // Mantém janela principal e papel base sempre vivos na tray
-                    if label == "main" || label == "paper-note" {
+                    if label == "main" {
+                        api.prevent_close();
+                        request_hide_overlay_window(app);
+                    } else if label == "paper-note" {
                         api.prevent_close();
                         let _ = window.hide();
                     }
@@ -879,6 +1183,12 @@ pub fn run() {
             get_note,
             save_note,
             delete_note,
+            get_note_styles,
+            save_note_style,
+            delete_note_style,
+            ensure_note_styles,
+            save_note_styles,
+            replace_note_styles,
             append_quick_note,
             list_notes,
             list_note_years,
@@ -895,6 +1205,9 @@ pub fn run() {
             build_report,
             save_markdown_report,
             save_html_report,
+            save_pdf_report,
+            get_overlay_state,
+            begin_hide_overlay,
             hide_overlay,
             hide_paper_note,
             set_paper_window_date,

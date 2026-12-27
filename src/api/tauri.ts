@@ -1,11 +1,15 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import { open, save } from "@tauri-apps/plugin-dialog";
-import { openPath } from "@tauri-apps/plugin-opener";
+import { openPath, openUrl } from "@tauri-apps/plugin-opener";
+import { printHtmlAsPdf } from "../utils/markdown";
 import type {
   AppCount,
   AttachmentResult,
   NoteExportResult,
   NoteFilter,
+  NoteStyleMap,
+  NoteStyleSnapshot,
+  NoteStylesState,
   NoteSummary,
   ReportRequest,
   ReportResult,
@@ -17,9 +21,24 @@ import type {
 export const isTauriRuntime = (): boolean =>
   typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 
-export async function hideOverlay(): Promise<void> {
+export interface OverlayStatePayload {
+  open: boolean;
+  seq: number;
+}
+
+export async function getOverlayState(): Promise<OverlayStatePayload> {
+  if (!isTauriRuntime()) return { open: true, seq: 0 };
+  return invoke<OverlayStatePayload>("get_overlay_state");
+}
+
+export async function beginHideOverlay(): Promise<number> {
+  if (!isTauriRuntime()) return 0;
+  return invoke<number>("begin_hide_overlay");
+}
+
+export async function hideOverlay(seq?: number): Promise<void> {
   if (!isTauriRuntime()) return;
-  return invoke<void>("hide_overlay");
+  return invoke<void>("hide_overlay", { seq: seq ?? null });
 }
 
 export async function hidePaperNote(): Promise<void> {
@@ -73,6 +92,44 @@ export async function saveNote(date: string, content: string): Promise<void> {
 
 export async function deleteNote(date: string): Promise<void> {
   return invoke<void>("delete_note", { date });
+}
+
+export async function getNoteStyles(): Promise<NoteStylesState> {
+  return invoke<NoteStylesState>("get_note_styles");
+}
+
+export async function saveNoteStyle(
+  date: string,
+  style: NoteStyleSnapshot,
+  onlyIfMissing = false
+): Promise<NoteStyleMap> {
+  return invoke<NoteStyleMap>("save_note_style", {
+    date,
+    style,
+    onlyIfMissing,
+  });
+}
+
+export async function deleteNoteStyle(date: string): Promise<NoteStyleMap> {
+  return invoke<NoteStyleMap>("delete_note_style", { date });
+}
+
+export async function replaceNoteStyles(
+  styles: NoteStyleMap
+): Promise<NoteStyleMap> {
+  return invoke<NoteStyleMap>("replace_note_styles", { styles });
+}
+
+export async function ensureNoteStyles(
+  styles: NoteStyleMap
+): Promise<NoteStyleMap> {
+  return invoke<NoteStyleMap>("ensure_note_styles", { styles });
+}
+
+export async function saveNoteStyles(
+  styles: NoteStyleMap
+): Promise<NoteStyleMap> {
+  return invoke<NoteStyleMap>("save_note_styles", { styles });
 }
 
 export async function getNoteExport(date: string): Promise<NoteExportResult> {
@@ -147,6 +204,16 @@ export async function openAttachmentExternally(relativePath: string): Promise<vo
   await openPath(abs);
 }
 
+export async function openExternalUrl(url: string): Promise<void> {
+  const trimmed = url.trim();
+  if (!/^(https?:\/\/|mailto:)/i.test(trimmed)) return;
+  if (isTauriRuntime()) {
+    await openUrl(trimmed);
+  } else {
+    window.open(trimmed, "_blank", "noopener,noreferrer");
+  }
+}
+
 export async function reindexVault(): Promise<number> {
   return invoke<number>("reindex_vault");
 }
@@ -201,4 +268,32 @@ export async function exportHtmlReportDialog(
   if (!destPath) return null;
   await invoke<void>("save_html_report", { html, destPath });
   return destPath;
+}
+
+export interface PdfExportResult {
+  path: string;
+  mode: "saved" | "print_dialog";
+}
+
+export async function exportPdfReportDialog(
+  defaultFileName: string,
+  html: string,
+  dialogTitle = "Salvar relatório em PDF"
+): Promise<PdfExportResult | null> {
+  if (!isTauriRuntime()) {
+    printHtmlAsPdf(html);
+    return { path: defaultFileName, mode: "print_dialog" };
+  }
+  const selected = await save({
+    defaultPath: defaultFileName,
+    filters: [{ name: "PDF", extensions: ["pdf"] }],
+    title: dialogTitle,
+  });
+  if (!selected) return null;
+  const destPath = selected.toLowerCase().endsWith(".pdf") ? selected : `${selected}.pdf`;
+  const mode = await invoke<string>("save_pdf_report", { html, destPath });
+  return {
+    path: destPath,
+    mode: mode === "print_dialog" ? "print_dialog" : "saved",
+  };
 }

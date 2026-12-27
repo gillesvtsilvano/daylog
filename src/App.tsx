@@ -13,11 +13,15 @@ import {
 import {
   appendQuickNote,
   attachFileToNote,
+  beginHideOverlay,
   deleteNote,
   getNote,
+  getNoteStyles,
+  getOverlayState,
   getVaultConfig,
   hideOverlay,
   isTauriRuntime,
+  type OverlayStatePayload,
   listNoteYears,
   listNotes,
   listReferencedApps,
@@ -27,6 +31,7 @@ import {
   pickFileToAttach,
   pickVaultFolder,
   reindexVault,
+  replaceNoteStyles,
   saveNote,
   setVaultPath,
   takeScreenshot,
@@ -39,6 +44,7 @@ import { ReportModal } from "./components/ReportModal";
 import type {
   AppCount,
   DaylogPreferences,
+  NoteStyleMap,
   NoteSummary,
   SystemApp,
   TagCount,
@@ -54,13 +60,33 @@ import {
   DEFAULT_PREFERENCES,
   PREFERENCES_STORAGE_KEY,
   applyPreferencesToDocument,
+  buildNoteStyleSnapshot,
   loadPreferences,
-  resolveCardPaperStyle,
-  resolveCardTapeStyle,
+  pruneLegacyDefaultNoteStyles,
+  resolveEffectiveNoteStyle,
   savePreferences,
 } from "./utils/preferences";
 
 const DEMO_STORAGE_KEY = "daylog-demo-notes-v1";
+const DEMO_STYLES_STORAGE_KEY = "daylog-demo-note-styles-v1";
+
+function loadDemoNoteStyles(): NoteStyleMap {
+  try {
+    const raw = localStorage.getItem(DEMO_STYLES_STORAGE_KEY);
+    if (raw) return JSON.parse(raw) as NoteStyleMap;
+  } catch {
+    // ignore
+  }
+  return {};
+}
+
+function saveDemoNoteStyles(styles: NoteStyleMap): void {
+  try {
+    localStorage.setItem(DEMO_STYLES_STORAGE_KEY, JSON.stringify(styles));
+  } catch {
+    // ignore
+  }
+}
 
 function buildDemoNotes(): Record<string, string> {
   const { year, month } = currentYearMonth();
@@ -154,6 +180,19 @@ export function App() {
 
   // Preferências de customização
   const [preferences, setPreferences] = useState<DaylogPreferences>(() => loadPreferences());
+  const [noteStyles, setNoteStyles] = useState<NoteStyleMap>(() =>
+    isTauriRuntime() ? {} : loadDemoNoteStyles()
+  );
+
+  // Estado de transição suave do overlay (inicia oculto no Tauri para evitar flash ao abrir)
+  const [overlayVisible, setOverlayVisible] = useState<boolean>(() => !isTauriRuntime());
+  const overlayVisibleRef = useRef<boolean>(overlayVisible);
+  overlayVisibleRef.current = overlayVisible;
+  const backdropRef = useRef<HTMLDivElement | null>(null);
+  const overlaySeqRef = useRef<number>(0);
+  const overlayTransitionTokenRef = useRef<number>(0);
+  const overlayRafRef = useRef<number | null>(null);
+  const overlayClosingRef = useRef<boolean>(false);
 
   // Armazenamento em memória para preview no navegador (fora do Tauri)
   const demoStoreRef = useRef<Record<string, string>>(loadDemoStore());
@@ -166,6 +205,8 @@ export function App() {
   activeContentRef.current = activeContent;
   const preferencesRef = useRef<DaylogPreferences>(preferences);
   preferencesRef.current = preferences;
+  const noteStylesRef = useRef<NoteStyleMap>(noteStyles);
+  noteStylesRef.current = noteStyles;
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -173,25 +214,51 @@ export function App() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
   }, []);
 
+  const syncNoteStyles = useCallback(async (snapshotPrefs?: DaylogPreferences) => {
+    const basePrefs = snapshotPrefs ?? preferencesRef.current;
+    if (!isTauriRuntime()) {
+      const current = loadDemoNoteStyles();
+      const { styles: cleaned, changed } = pruneLegacyDefaultNoteStyles(current, basePrefs);
+      if (changed) saveDemoNoteStyles(cleaned);
+      noteStylesRef.current = cleaned;
+      setNoteStyles(cleaned);
+      return;
+    }
+
+    try {
+      const { styles } = await getNoteStyles();
+      const { styles: cleaned, changed } = pruneLegacyDefaultNoteStyles(styles, basePrefs);
+      const merged = changed ? await replaceNoteStyles(cleaned) : cleaned;
+      noteStylesRef.current = merged;
+      setNoteStyles(merged);
+    } catch {
+      // ignore style sync errors
+    }
+  }, []);
+
   const updatePreference = useCallback(
     <K extends keyof DaylogPreferences>(key: K, value: DaylogPreferences[K]) => {
-      setPreferences((prev) => {
-        const next = { ...prev, [key]: value };
-        savePreferences(next);
-        if (isTauriRuntime()) {
-          void emit("daylog:preferences-updated", next);
-        }
-        return next;
-      });
+      const prev = preferencesRef.current;
+      const next: DaylogPreferences = { ...prev, [key]: value };
+
+      preferencesRef.current = next;
+      setPreferences(next);
+      savePreferences(next);
+      if (isTauriRuntime()) {
+        void emit("daylog:preferences-updated", next);
+      }
     },
     []
   );
 
   const resetPreferences = useCallback(() => {
-    setPreferences({ ...DEFAULT_PREFERENCES });
-    savePreferences(DEFAULT_PREFERENCES);
+    const next: DaylogPreferences = { ...DEFAULT_PREFERENCES };
+
+    preferencesRef.current = next;
+    setPreferences(next);
+    savePreferences(next);
     if (isTauriRuntime()) {
-      void emit("daylog:preferences-updated", DEFAULT_PREFERENCES);
+      void emit("daylog:preferences-updated", next);
     }
     notify("Personalização restaurada para os padrões.");
   }, [notify]);
@@ -273,6 +340,7 @@ export function App() {
   // Inicialização
   useEffect(() => {
     if (!isTauriRuntime()) {
+      void syncNoteStyles();
       void refreshMural();
       return;
     }
@@ -281,6 +349,7 @@ export function App() {
       setVaultPathState(cfg.vaultPath);
       const sysApps = await listSystemApps(false);
       setSystemApps(sysApps);
+      await syncNoteStyles();
       await refreshMural();
     })();
   }, []);
@@ -288,6 +357,96 @@ export function App() {
   useEffect(() => {
     void refreshMural();
   }, [refreshMural]);
+
+  const cancelOverlayRaf = useCallback(() => {
+    if (overlayRafRef.current !== null) {
+      window.cancelAnimationFrame(overlayRafRef.current);
+      overlayRafRef.current = null;
+    }
+  }, []);
+
+  const startOverlayShow = useCallback(
+    (seq: number) => {
+      if (seq < overlaySeqRef.current) return;
+      overlaySeqRef.current = seq;
+      overlayClosingRef.current = false;
+      const token = ++overlayTransitionTokenRef.current;
+      cancelOverlayRaf();
+
+      if (overlayVisibleRef.current) {
+        return;
+      }
+
+      // Aguarda o frame inicial em opacity: 0 antes de acionar a transição de entrada
+      overlayRafRef.current = window.requestAnimationFrame(() => {
+        overlayRafRef.current = window.requestAnimationFrame(() => {
+          overlayRafRef.current = null;
+          if (overlayTransitionTokenRef.current !== token) return;
+          overlayVisibleRef.current = true;
+          setOverlayVisible(true);
+        });
+      });
+    },
+    [cancelOverlayRaf]
+  );
+
+  const runOverlayHide = useCallback(
+    async (incomingSeq: number | null) => {
+      if (!isTauriRuntime()) return;
+      if (incomingSeq !== null) {
+        if (incomingSeq < overlaySeqRef.current) return;
+        overlaySeqRef.current = incomingSeq;
+      } else if (overlayClosingRef.current) {
+        return;
+      }
+
+      overlayClosingRef.current = true;
+      const token = ++overlayTransitionTokenRef.current;
+      cancelOverlayRaf();
+
+      const seqPromise = incomingSeq !== null ? Promise.resolve(incomingSeq) : beginHideOverlay();
+
+      overlayVisibleRef.current = false;
+      setOverlayVisible(false);
+
+      // Aguarda o React aplicar o estado oculto e o compositor iniciar a transição CSS
+      await new Promise<void>((resolve) => {
+        overlayRafRef.current = window.requestAnimationFrame(() => {
+          overlayRafRef.current = window.requestAnimationFrame(() => {
+            overlayRafRef.current = null;
+            resolve();
+          });
+        });
+      });
+
+      if (overlayTransitionTokenRef.current !== token) return;
+
+      const el = backdropRef.current;
+      const animations = el?.getAnimations?.({ subtree: false }) ?? [];
+      if (animations.length > 0) {
+        await Promise.race([
+          Promise.allSettled(animations.map((a) => a.finished)),
+          new Promise<void>((resolve) => window.setTimeout(resolve, 180)),
+        ]);
+      } else {
+        await new Promise<void>((resolve) => window.setTimeout(resolve, 135));
+      }
+
+      const finalSeq = await seqPromise;
+      overlaySeqRef.current = Math.max(overlaySeqRef.current, finalSeq);
+
+      if (overlayTransitionTokenRef.current !== token) return;
+      overlayClosingRef.current = false;
+      await hideOverlay(finalSeq);
+    },
+    [cancelOverlayRaf]
+  );
+
+  const closeOverlay = useCallback(async () => {
+    await runOverlayHide(null);
+  }, [runOverlayHide]);
+
+  useEffect(() => () => cancelOverlayRaf(), [cancelOverlayRaf]);
 
   // Atalho Esc para fechar drawer ou ocultar overlay (quando nenhum dialog modal está aberto)
   useEffect(() => {
@@ -302,11 +461,11 @@ export function App() {
         setCustomizerOpen(false);
         return;
       }
-      void hideOverlay();
+      void closeOverlay();
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeNoteDate, quickOpen, reportOpen, newDayPickerOpen, customizerOpen]);
+  }, [activeNoteDate, quickOpen, reportOpen, newDayPickerOpen, customizerOpen, closeOverlay]);
 
   const persistNote = useCallback(
     async (date: string, text: string) => {
@@ -404,12 +563,21 @@ export function App() {
         } catch {
           // ignore
         }
+        const nextStyles = { ...noteStylesRef.current };
+        delete nextStyles[date];
+        noteStylesRef.current = nextStyles;
+        setNoteStyles(nextStyles);
+        saveDemoNoteStyles(nextStyles);
         await refreshMural();
         notify(`Nota de ${date} excluída.`);
         return;
       }
       try {
         await deleteNote(date);
+        const nextStyles = { ...noteStylesRef.current };
+        delete nextStyles[date];
+        noteStylesRef.current = nextStyles;
+        setNoteStyles(nextStyles);
         await refreshMural();
         notify(`Nota de ${date} excluída.`);
       } catch (err) {
@@ -508,28 +676,55 @@ export function App() {
     if (!isTauriRuntime()) {
       return () => window.removeEventListener("storage", onStorage);
     }
+    let cancelled = false;
     const unlisteners: Array<() => void> = [];
     void (async () => {
-      unlisteners.push(await listen("daylog:overlay-opened", () => void refreshMural()));
-      unlisteners.push(await listen("daylog:notes-updated", () => void refreshMural()));
-      unlisteners.push(
-        await listen<DaylogPreferences>("daylog:preferences-updated", (ev) => {
-          if (ev.payload) setPreferences(ev.payload);
-        })
-      );
-      unlisteners.push(await listen("daylog:quick-note", () => setQuickOpen(true)));
-      unlisteners.push(await listen("daylog:open-report", () => setReportOpen(true)));
-      unlisteners.push(
-        await listen<boolean>("daylog:capture-screenshot", (ev) => {
-          void handleCaptureScreenshot(ev.payload ?? true, todayIso());
-        })
-      );
+      const register = async <T,>(event: string, handler: (payload: T) => void) => {
+        const unlisten = await listen<T>(event, (ev) => handler(ev.payload));
+        if (cancelled) {
+          unlisten();
+        } else {
+          unlisteners.push(unlisten);
+        }
+      };
+
+      await register<OverlayStatePayload>("daylog:overlay-show", (payload) => {
+        if (payload) startOverlayShow(payload.seq);
+        void refreshMural();
+      });
+      await register<OverlayStatePayload>("daylog:overlay-hide", (payload) => {
+        if (payload) void runOverlayHide(payload.seq);
+      });
+      await register("daylog:overlay-opened", () => void refreshMural());
+      await register("daylog:notes-updated", () => void refreshMural());
+      await register<NoteStyleMap>("daylog:note-styles-updated", (payload) => {
+        if (payload) {
+          noteStylesRef.current = payload;
+          setNoteStyles(payload);
+        }
+      });
+      await register<DaylogPreferences>("daylog:preferences-updated", (payload) => {
+        if (payload) setPreferences(payload);
+      });
+      await register("daylog:quick-note", () => setQuickOpen(true));
+      await register("daylog:open-report", () => setReportOpen(true));
+      await register<boolean>("daylog:capture-screenshot", (payload) => {
+        void handleCaptureScreenshot(payload ?? true, todayIso());
+      });
+
+      if (!cancelled) {
+        const st = await getOverlayState();
+        if (!cancelled && st.open) {
+          startOverlayShow(st.seq);
+        }
+      }
     })();
     return () => {
+      cancelled = true;
       window.removeEventListener("storage", onStorage);
       for (const unlisten of unlisteners) unlisten();
     };
-  }, [handleCaptureScreenshot, refreshMural]);
+  }, [handleCaptureScreenshot, refreshMural, startOverlayShow, runOverlayHide]);
 
   const handleChangeVaultFolder = async () => {
     if (!isTauriRuntime()) {
@@ -540,17 +735,20 @@ export function App() {
     if (!folder) return;
     const cfg = await setVaultPath(folder);
     setVaultPathState(cfg.vaultPath);
+    await syncNoteStyles();
     await refreshMural();
     notify(`Pasta alterada para ${cfg.vaultPath}`);
   };
 
   const handleReindex = async () => {
     if (!isTauriRuntime()) {
+      await syncNoteStyles();
       await refreshMural();
       notify("Mural atualizado.");
       return;
     }
     const count = await reindexVault();
+    await syncNoteStyles();
     await refreshMural();
     notify(`Índice atualizado (${count} nota(s))`);
   };
@@ -607,21 +805,22 @@ export function App() {
       if (customizerOpen) {
         setCustomizerOpen(false);
       } else {
-        void hideOverlay();
+        void closeOverlay();
       }
     }
   };
 
-  const activePaperStyle = activeNoteDate
-    ? resolveCardPaperStyle(preferences.noteStyle, activeNoteDate)
-    : "ruled-white";
+  const activeNoteStyle = activeNoteDate
+    ? resolveEffectiveNoteStyle(noteStyles[activeNoteDate], preferences, activeNoteDate)
+    : buildNoteStyleSnapshot(preferences, todayIso());
 
   const isViewingCurrentMonth =
     selectedYear === initialYM.year && selectedMonth === initialYM.month;
 
   return (
     <div
-      className={`overlay-backdrop ${customizerOpen ? "overlay-backdrop--drawer-open" : ""}`}
+      ref={backdropRef}
+      className={`overlay-backdrop ${overlayVisible ? "overlay-backdrop--visible" : ""} ${customizerOpen ? "overlay-backdrop--drawer-open" : ""}`}
       onClick={handleBackdropClick}
     >
       {/* Barra superior translúcida com filtros de Ano e Mês + Ações */}
@@ -735,8 +934,7 @@ export function App() {
             className="btn btn-mint"
             onClick={() => {
               if (isTauriRuntime()) {
-                void hideOverlay();
-                void openPaperNote(todayIso());
+                void closeOverlay().then(() => openPaperNote(todayIso()));
               } else {
                 setQuickOpen(true);
               }
@@ -768,7 +966,7 @@ export function App() {
           <button
             type="button"
             className="btn btn-icon btn-ghost"
-            onClick={() => void hideOverlay()}
+            onClick={() => void closeOverlay()}
             title="Ocultar overlay (Esc)"
             aria-label="Ocultar overlay"
           >
@@ -849,21 +1047,28 @@ export function App() {
               className={`mural-grid mural-grid--${preferences.cardSize}`}
               onClick={handleBackdropClick}
             >
-              {muralEntries.map(({ date, note }) => (
-                <NoteCard
-                  key={date}
-                  date={date}
-                  note={note}
-                  paperStyle={resolveCardPaperStyle(preferences.noteStyle, date)}
-                  palette={preferences.paperPalette}
-                  tapeStyle={resolveCardTapeStyle(preferences.tapeStyle, date)}
-                  tapeColor={preferences.tapeColor}
-                  tapePosition={preferences.tapePosition}
-                  showPreview={preferences.showCardPreview}
-                  showTags={preferences.showCardTags}
-                  onSelect={(d) => void openNoteForDate(d)}
-                />
-              ))}
+              {muralEntries.map(({ date, note }) => {
+                const effectiveStyle = resolveEffectiveNoteStyle(
+                  note ? noteStyles[date] : undefined,
+                  preferences,
+                  date
+                );
+                return (
+                  <NoteCard
+                    key={date}
+                    date={date}
+                    note={note}
+                    paperStyle={effectiveStyle.paperStyle}
+                    palette={effectiveStyle.paperPalette}
+                    tapeStyle={effectiveStyle.tapeStyle}
+                    tapeColor={effectiveStyle.tapeColor}
+                    tapePosition={effectiveStyle.tapePosition}
+                    showPreview={preferences.showCardPreview}
+                    showTags={preferences.showCardTags}
+                    onSelect={(d) => void openNoteForDate(d)}
+                  />
+                );
+              })}
 
               {/* Cartão discreto para criar/abrir qualquer dia do mês filtrado */}
               {!preferences.showAllMonthDays && !searchQuery && (
@@ -946,7 +1151,8 @@ export function App() {
         date={activeNoteDate}
         content={activeContent}
         saveStatus={saveStatus}
-        paperStyle={activePaperStyle}
+        paperStyle={activeNoteStyle.paperStyle}
+        paperPalette={activeNoteStyle.paperPalette}
         preferences={preferences}
         tags={tags}
         systemApps={systemApps}
@@ -960,8 +1166,7 @@ export function App() {
           isTauriRuntime()
             ? (dateToPop) => {
                 handleCloseNote();
-                void hideOverlay();
-                void openPaperNote(dateToPop);
+                void closeOverlay().then(() => openPaperNote(dateToPop));
               }
             : undefined
         }

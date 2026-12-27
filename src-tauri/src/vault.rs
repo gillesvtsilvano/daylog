@@ -2,7 +2,7 @@ use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use chrono::Local;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
@@ -30,6 +30,131 @@ pub struct AttachmentResult {
 #[serde(rename_all = "camelCase")]
 pub struct VaultConfig {
     pub vault_path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct NoteStyleSnapshot {
+    pub paper_style: String,
+    pub paper_palette: String,
+    pub tape_style: Option<String>,
+    pub tape_color: String,
+    pub tape_position: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub customized: Option<bool>,
+}
+
+pub fn note_styles_file_path(vault_root: &Path) -> PathBuf {
+    vault_root.join(".daylog").join("note-styles.json")
+}
+
+pub fn read_note_styles(vault_root: &Path) -> Result<HashMap<String, NoteStyleSnapshot>, String> {
+    let path = note_styles_file_path(vault_root);
+    if !path.exists() {
+        return Ok(HashMap::new());
+    }
+    let raw = fs::read_to_string(&path)
+        .map_err(|e| format!("Falha ao ler estilos das notas: {e}"))?;
+    let parsed = serde_json::from_str::<HashMap<String, NoteStyleSnapshot>>(&raw)
+        .unwrap_or_default();
+    Ok(parsed)
+}
+
+pub fn write_note_styles(
+    vault_root: &Path,
+    styles: &HashMap<String, NoteStyleSnapshot>,
+) -> Result<(), String> {
+    ensure_vault_dirs(vault_root)?;
+    let path = note_styles_file_path(vault_root);
+    let json = serde_json::to_string_pretty(styles)
+        .map_err(|e| format!("Falha ao serializar estilos das notas: {e}"))?;
+    fs::write(&path, json).map_err(|e| format!("Falha ao salvar estilos das notas: {e}"))
+}
+
+pub fn upsert_note_style(
+    vault_root: &Path,
+    date: &str,
+    style: NoteStyleSnapshot,
+    only_if_missing: bool,
+) -> Result<(HashMap<String, NoteStyleSnapshot>, bool), String> {
+    validate_date(date)?;
+    let mut styles = read_note_styles(vault_root)?;
+    if only_if_missing && styles.contains_key(date) {
+        return Ok((styles, false));
+    }
+    let changed = styles.get(date) != Some(&style);
+    if changed {
+        styles.insert(date.to_string(), style);
+        write_note_styles(vault_root, &styles)?;
+    }
+    Ok((styles, changed))
+}
+
+pub fn ensure_note_styles_map(
+    vault_root: &Path,
+    candidates: HashMap<String, NoteStyleSnapshot>,
+) -> Result<(HashMap<String, NoteStyleSnapshot>, bool), String> {
+    let mut styles = read_note_styles(vault_root)?;
+    let mut changed = false;
+    for (date, style) in candidates {
+        if validate_date(&date).is_ok() && !styles.contains_key(&date) {
+            styles.insert(date, style);
+            changed = true;
+        }
+    }
+    if changed {
+        write_note_styles(vault_root, &styles)?;
+    }
+    Ok((styles, changed))
+}
+
+pub fn upsert_note_styles_map(
+    vault_root: &Path,
+    updates: HashMap<String, NoteStyleSnapshot>,
+) -> Result<(HashMap<String, NoteStyleSnapshot>, bool), String> {
+    let mut styles = read_note_styles(vault_root)?;
+    let mut changed = false;
+    for (date, style) in updates {
+        if validate_date(&date).is_ok() && styles.get(&date) != Some(&style) {
+            styles.insert(date, style);
+            changed = true;
+        }
+    }
+    if changed {
+        write_note_styles(vault_root, &styles)?;
+    }
+    Ok((styles, changed))
+}
+
+pub fn replace_note_styles_map(
+    vault_root: &Path,
+    next: HashMap<String, NoteStyleSnapshot>,
+) -> Result<(HashMap<String, NoteStyleSnapshot>, bool), String> {
+    let existing = read_note_styles(vault_root)?;
+    let mut sanitized = HashMap::new();
+    for (date, style) in next {
+        if validate_date(&date).is_ok() {
+            sanitized.insert(date, style);
+        }
+    }
+    let changed = existing != sanitized;
+    if changed {
+        write_note_styles(vault_root, &sanitized)?;
+    }
+    Ok((sanitized, changed))
+}
+
+pub fn remove_note_style(
+    vault_root: &Path,
+    date: &str,
+) -> Result<(HashMap<String, NoteStyleSnapshot>, bool), String> {
+    validate_date(date)?;
+    let mut styles = read_note_styles(vault_root)?;
+    let changed = styles.remove(date).is_some();
+    if changed {
+        write_note_styles(vault_root, &styles)?;
+    }
+    Ok((styles, changed))
 }
 
 pub fn default_vault_path() -> PathBuf {
@@ -400,5 +525,59 @@ Finalizei #bugfix/auth!
         assert_eq!(res.language.as_deref(), Some("python"));
         assert!(Path::new(&res.absolute_path).exists());
         assert_eq!(res.relative_path, "assets/2026-12-24/hello.py");
+    }
+
+    #[test]
+    fn persists_note_styles_without_overwriting_existing_notes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let vault = tmp.path().join("vault");
+
+        let original = NoteStyleSnapshot {
+            paper_style: "spiral-top".into(),
+            paper_palette: "stationery".into(),
+            tape_style: Some("polka-mint".into()),
+            tape_color: "auto".into(),
+            tape_position: "center".into(),
+            customized: Some(true),
+        };
+        let replacement = NoteStyleSnapshot {
+            paper_style: "curled".into(),
+            paper_palette: "rose".into(),
+            tape_style: Some("stamp".into()),
+            tape_color: "pink".into(),
+            tape_position: "left".into(),
+            customized: Some(true),
+        };
+
+        let (styles, changed) = upsert_note_style(&vault, "2026-12-24", original.clone(), true).unwrap();
+        assert!(changed);
+        assert_eq!(styles.get("2026-12-24"), Some(&original));
+
+        // only_if_missing = true preserves original creation style
+        let (styles, changed) = upsert_note_style(&vault, "2026-12-24", replacement.clone(), true).unwrap();
+        assert!(!changed);
+        assert_eq!(styles.get("2026-12-24"), Some(&original));
+
+        // ensure_note_styles_map only adds missing dates
+        let mut batch = HashMap::new();
+        batch.insert("2026-12-24".into(), replacement.clone());
+        batch.insert("2026-12-26".into(), replacement.clone());
+        let (styles, changed) = ensure_note_styles_map(&vault, batch).unwrap();
+        assert!(changed);
+        assert_eq!(styles.get("2026-12-24"), Some(&original));
+        assert_eq!(styles.get("2026-12-26"), Some(&replacement));
+
+        // replace_note_styles_map replaces the full map and removes omitted entries
+        let mut only_custom = HashMap::new();
+        only_custom.insert("2026-12-26".into(), replacement.clone());
+        let (styles, changed) = replace_note_styles_map(&vault, only_custom).unwrap();
+        assert!(changed);
+        assert!(!styles.contains_key("2026-12-24"));
+        assert_eq!(styles.get("2026-12-26"), Some(&replacement));
+
+        // remove_note_style clears deleted note so a future note on that date gets the default style
+        let (styles, changed) = remove_note_style(&vault, "2026-12-26").unwrap();
+        assert!(changed);
+        assert!(!styles.contains_key("2026-12-26"));
     }
 }
