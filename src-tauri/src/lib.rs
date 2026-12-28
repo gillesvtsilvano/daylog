@@ -1,17 +1,35 @@
 mod apps;
+mod browser;
 mod capture;
 mod db;
+mod git;
 mod pdf;
+mod permissions;
 mod reports;
+mod shell_history;
 mod vault;
 
 use apps::{list_installed_apps, SystemApp};
+use browser::{
+    get_browser_history_for_date, list_available_browsers as discover_available_browsers,
+    open_full_disk_access_settings as open_macos_fda_settings, BrowserHistoryResponse,
+    BrowserProfile,
+};
 use capture::capture_screenshot;
 use chrono::{Datelike, Local};
 use db::{extract_title_and_preview, AppCount, IndexDb, NoteFilter, NoteSummary, TagCount};
+use git::{complete_git_path, list_git_commits_for_date, GitCommitsResult, GitPathSuggestion};
 use pdf::{export_html_to_pdf, PrintJobStore};
+use permissions::{
+    collect_permissions_snapshot, open_os_permission_settings,
+    request_screen_recording_permission, SystemPermissionsSnapshot, ALL_GLOBAL_SHORTCUTS,
+    GLOBAL_SHORTCUT_MURAL, GLOBAL_SHORTCUT_PAPER, GLOBAL_SHORTCUT_SCREENSHOT,
+};
 use reports::{
     expand_embeds_for_export, export_markdown_report, generate_report, ReportRequest, ReportResult,
+};
+use shell_history::{
+    list_available_shells, read_shell_history_for_date, ShellHistoryResponse, ShellOption,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -44,6 +62,8 @@ struct PersistedConfig {
     vault_path: String,
     #[serde(default)]
     last_paper_pos: Option<(i32, i32)>,
+    #[serde(default)]
+    onboarding_completed: bool,
 }
 
 struct AppState {
@@ -52,6 +72,7 @@ struct AppState {
     db: Mutex<IndexDb>,
     cached_apps: Mutex<Option<Vec<SystemApp>>>,
     last_paper_pos: Mutex<Option<(i32, i32)>>,
+    onboarding_completed: AtomicBool,
     open_paper_labels: Mutex<Vec<String>>,
     paper_window_dates: Mutex<HashMap<String, String>>,
     programmatic_moves: Mutex<HashMap<String, (i32, i32)>>,
@@ -90,7 +111,7 @@ fn is_paper_window_label(label: &str) -> bool {
     label == "paper-note" || label.starts_with("paper-note-")
 }
 
-fn load_or_init_config(config_path: &Path) -> (PathBuf, Option<(i32, i32)>) {
+fn load_or_init_config(config_path: &Path) -> (PathBuf, Option<(i32, i32)>, bool) {
     if let Ok(raw) = fs::read_to_string(config_path) {
         if let Ok(cfg) = serde_json::from_str::<PersistedConfig>(&raw) {
             let p = PathBuf::from(&cfg.vault_path);
@@ -99,16 +120,17 @@ fn load_or_init_config(config_path: &Path) -> (PathBuf, Option<(i32, i32)>) {
             } else {
                 default_vault_path()
             };
-            return (vault_root, cfg.last_paper_pos);
+            return (vault_root, cfg.last_paper_pos, cfg.onboarding_completed);
         }
     }
-    (default_vault_path(), None)
+    (default_vault_path(), None, false)
 }
 
 fn persist_config(
     config_path: &Path,
     vault_root: &Path,
     last_paper_pos: Option<(i32, i32)>,
+    onboarding_completed: bool,
 ) -> Result<(), String> {
     if let Some(parent) = config_path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -116,6 +138,7 @@ fn persist_config(
     let cfg = PersistedConfig {
         vault_path: vault_root.to_string_lossy().to_string(),
         last_paper_pos,
+        onboarding_completed,
     };
     let json = serde_json::to_string_pretty(&cfg).map_err(|e| e.to_string())?;
     fs::write(config_path, json).map_err(|e| e.to_string())
@@ -202,7 +225,8 @@ fn set_vault_path(state: State<AppState>, new_path: String) -> Result<VaultConfi
     let pb = PathBuf::from(new_path.trim());
     ensure_vault_dirs(&pb)?;
     let last_pos = *state.last_paper_pos.lock().map_err(|e| e.to_string())?;
-    persist_config(&state.config_path, &pb, last_pos)?;
+    let onboarding_done = state.onboarding_completed.load(Ordering::SeqCst);
+    persist_config(&state.config_path, &pb, last_pos, onboarding_done)?;
 
     let mut new_db = IndexDb::open(&pb.join(".daylog").join("index.sqlite"))?;
     new_db.reindex_vault(&pb)?;
@@ -213,6 +237,126 @@ fn set_vault_path(state: State<AppState>, new_path: String) -> Result<VaultConfi
     Ok(VaultConfig {
         vault_path: pb.to_string_lossy().to_string(),
     })
+}
+
+#[tauri::command]
+fn get_onboarding_status(state: State<AppState>) -> bool {
+    state.onboarding_completed.load(Ordering::SeqCst)
+}
+
+#[tauri::command]
+fn set_onboarding_completed(state: State<AppState>, completed: bool) -> Result<(), String> {
+    state.onboarding_completed.store(completed, Ordering::SeqCst);
+    let vault_root = state.vault_root.lock().map_err(|e| e.to_string())?.clone();
+    let last_pos = *state.last_paper_pos.lock().map_err(|e| e.to_string())?;
+    persist_config(&state.config_path, &vault_root, last_pos, completed)
+}
+
+fn list_registered_global_shortcuts(app: &tauri::AppHandle) -> Vec<String> {
+    let gs = app.global_shortcut();
+    ALL_GLOBAL_SHORTCUTS
+        .iter()
+        .filter(|&&shortcut| gs.is_registered(shortcut))
+        .map(|s| s.to_string())
+        .collect()
+}
+
+fn register_global_shortcuts(app: &tauri::AppHandle) {
+    let gs = app.global_shortcut();
+
+    if !gs.is_registered(GLOBAL_SHORTCUT_MURAL) {
+        let app_handle_toggle = app.clone();
+        let _ = gs.on_shortcut(GLOBAL_SHORTCUT_MURAL, move |_app, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                toggle_overlay_window(&app_handle_toggle);
+            }
+        });
+    }
+
+    // Atalho para nova nota: abre a folha do dia (alterna se já estiver focada; empilha só se outra data antiga estiver aberta)
+    if !gs.is_registered(GLOBAL_SHORTCUT_PAPER) {
+        let app_handle_note = app.clone();
+        let _ = gs.on_shortcut(GLOBAL_SHORTCUT_PAPER, move |_app, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                let today = Local::now().format("%Y-%m-%d").to_string();
+                open_paper_note_window(&app_handle_note, &today, true);
+            }
+        });
+    }
+
+    if !gs.is_registered(GLOBAL_SHORTCUT_SCREENSHOT) {
+        let app_handle_shot = app.clone();
+        let _ = gs.on_shortcut(GLOBAL_SHORTCUT_SCREENSHOT, move |_app, _shortcut, event| {
+            if event.state == ShortcutState::Pressed {
+                let _ = app_handle_shot.emit("daylog:capture-screenshot", true);
+            }
+        });
+    }
+}
+
+fn get_or_scan_installed_apps(state: &AppState, refresh: bool) -> Result<Vec<SystemApp>, String> {
+    let mut cache = state.cached_apps.lock().map_err(|e| e.to_string())?;
+    if refresh || cache.is_none() {
+        *cache = Some(list_installed_apps());
+    }
+    Ok(cache.clone().unwrap_or_default())
+}
+
+#[tauri::command]
+async fn get_system_permissions(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<SystemPermissionsSnapshot, String> {
+    let vault_root = state.vault_root.lock().map_err(|e| e.to_string())?.clone();
+    let installed_apps = get_or_scan_installed_apps(&state, false)?;
+    let shortcuts_registered = list_registered_global_shortcuts(&app);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        collect_permissions_snapshot(&vault_root, shortcuts_registered, &installed_apps)
+    })
+    .await
+    .map_err(|e| format!("Falha ao verificar permissões do sistema: {e}"))
+}
+
+#[tauri::command]
+async fn request_system_permission(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    permission_id: String,
+) -> Result<SystemPermissionsSnapshot, String> {
+    let vault_root = state.vault_root.lock().map_err(|e| e.to_string())?.clone();
+    let refresh_apps = permission_id == "apps_discovery";
+
+    match permission_id.as_str() {
+        "storage" => {
+            let _ = ensure_vault_dirs(&vault_root);
+        }
+        "shortcuts" => {
+            register_global_shortcuts(&app);
+        }
+        "screen_recording" => {
+            let _ = request_screen_recording_permission();
+        }
+        "full_disk_access" => {
+            open_os_permission_settings("full_disk_access")?;
+        }
+        "apps_discovery" => {}
+        _ => {}
+    }
+
+    let installed_apps = get_or_scan_installed_apps(&state, refresh_apps)?;
+    let shortcuts_registered = list_registered_global_shortcuts(&app);
+
+    tauri::async_runtime::spawn_blocking(move || {
+        collect_permissions_snapshot(&vault_root, shortcuts_registered, &installed_apps)
+    })
+    .await
+    .map_err(|e| format!("Falha ao atualizar permissões do sistema: {e}"))
+}
+
+#[tauri::command]
+fn open_system_permission_settings(permission_id: String) -> Result<(), String> {
+    open_os_permission_settings(&permission_id)
 }
 
 #[tauri::command]
@@ -414,6 +558,62 @@ fn list_system_apps(state: State<AppState>, refresh: Option<bool>) -> Result<Vec
         *cache = Some(list_installed_apps());
     }
     Ok(cache.clone().unwrap_or_default())
+}
+
+#[tauri::command]
+fn list_shell_options() -> Vec<ShellOption> {
+    list_available_shells()
+}
+
+#[tauri::command]
+fn get_shell_history_for_date(
+    date: String,
+    shell: Option<String>,
+) -> Result<ShellHistoryResponse, String> {
+    read_shell_history_for_date(&date, shell.as_deref())
+}
+
+#[tauri::command]
+async fn list_available_browsers() -> Result<Vec<BrowserProfile>, String> {
+    tauri::async_runtime::spawn_blocking(discover_available_browsers)
+        .await
+        .map_err(|e| format!("Falha ao detectar navegadores disponíveis: {e}"))
+}
+
+#[tauri::command]
+async fn get_browser_history(
+    date: String,
+    browser_ids: Vec<String>,
+) -> Result<BrowserHistoryResponse, String> {
+    tauri::async_runtime::spawn_blocking(move || get_browser_history_for_date(&date, &browser_ids))
+        .await
+        .map_err(|e| format!("Falha ao consultar histórico dos navegadores: {e}"))?
+}
+
+#[tauri::command]
+fn open_full_disk_access_settings() -> Result<(), String> {
+    open_macos_fda_settings()
+}
+
+#[tauri::command]
+async fn complete_git_paths(input: String) -> Result<Vec<GitPathSuggestion>, String> {
+    tauri::async_runtime::spawn_blocking(move || complete_git_path(&input))
+        .await
+        .map_err(|e| format!("Falha interna ao listar diretórios: {e}"))
+}
+
+#[tauri::command]
+async fn list_git_commits(
+    repo_path: String,
+    date: String,
+    all_branches: Option<bool>,
+) -> Result<GitCommitsResult, String> {
+    let include_all = all_branches.unwrap_or(true);
+    tauri::async_runtime::spawn_blocking(move || {
+        list_git_commits_for_date(&repo_path, &date, include_all)
+    })
+    .await
+    .map_err(|e| format!("Falha interna ao consultar Git: {e}"))?
 }
 
 #[tauri::command]
@@ -973,7 +1173,8 @@ pub fn run() {
                 .app_config_dir()
                 .unwrap_or_else(|_| default_vault_path().join(".daylog"));
             let config_path = config_dir.join("config.json");
-            let (vault_root, last_paper_pos) = load_or_init_config(&config_path);
+            let (vault_root, last_paper_pos, onboarding_completed) =
+                load_or_init_config(&config_path);
             ensure_vault_dirs(&vault_root).map_err(std::io::Error::other)?;
 
             let mut db = IndexDb::open(&vault_root.join(".daylog").join("index.sqlite"))
@@ -986,6 +1187,7 @@ pub fn run() {
                 db: Mutex::new(db),
                 cached_apps: Mutex::new(None),
                 last_paper_pos: Mutex::new(last_paper_pos),
+                onboarding_completed: AtomicBool::new(onboarding_completed),
                 open_paper_labels: Mutex::new(Vec::new()),
                 paper_window_dates: Mutex::new(HashMap::new()),
                 programmatic_moves: Mutex::new(HashMap::new()),
@@ -1018,6 +1220,13 @@ pub fn run() {
             )?;
             let report_item =
                 MenuItem::with_id(app, "report", "Gerar relatório...", true, None::<&str>)?;
+            let welcome_item = MenuItem::with_id(
+                app,
+                "welcome",
+                "Boas-vindas e permissões...",
+                true,
+                None::<&str>,
+            )?;
             let sep = PredefinedMenuItem::separator(app)?;
             let quit_item = MenuItem::with_id(app, "quit", "Sair do Daylog", true, None::<&str>)?;
 
@@ -1028,6 +1237,7 @@ pub fn run() {
                     &quick_note_item,
                     &screenshot_item,
                     &report_item,
+                    &welcome_item,
                     &sep,
                     &quit_item,
                 ],
@@ -1062,6 +1272,10 @@ pub fn run() {
                         show_overlay_window(app);
                         let _ = app.emit("daylog:open-report", ());
                     }
+                    "welcome" => {
+                        show_overlay_window(app);
+                        let _ = app.emit("daylog:open-welcome", ());
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 });
@@ -1069,37 +1283,12 @@ pub fn run() {
             let _ = tray_builder.build(app);
 
             // Atalhos globais (não fatais caso já estejam em uso por outro app)
-            let app_handle_toggle = app.handle().clone();
-            let _ = app.global_shortcut().on_shortcut(
-                "CmdOrCtrl+Shift+M",
-                move |_app, _shortcut, event| {
-                    if event.state == ShortcutState::Pressed {
-                        toggle_overlay_window(&app_handle_toggle);
-                    }
-                },
-            );
+            register_global_shortcuts(app.handle());
 
-            // Atalho para nova nota: abre a folha do dia (alterna se já estiver focada; empilha só se outra data antiga estiver aberta)
-            let app_handle_note = app.handle().clone();
-            let _ = app.global_shortcut().on_shortcut(
-                "CmdOrCtrl+Shift+D",
-                move |_app, _shortcut, event| {
-                    if event.state == ShortcutState::Pressed {
-                        let today = Local::now().format("%Y-%m-%d").to_string();
-                        open_paper_note_window(&app_handle_note, &today, true);
-                    }
-                },
-            );
-
-            let app_handle_shot = app.handle().clone();
-            let _ = app.global_shortcut().on_shortcut(
-                "CmdOrCtrl+Shift+S",
-                move |_app, _shortcut, event| {
-                    if event.state == ShortcutState::Pressed {
-                        let _ = app_handle_shot.emit("daylog:capture-screenshot", true);
-                    }
-                },
-            );
+            // Na primeira execução, abre automaticamente o overlay com a tela de boas-vindas
+            if !onboarding_completed {
+                show_overlay_window(app.handle());
+            }
 
             Ok(())
         })
@@ -1133,7 +1322,13 @@ pub fn run() {
                         stack.push(label.clone());
                     }
                     if let Ok(vault_root) = state.vault_root.lock() {
-                        let _ = persist_config(&state.config_path, &vault_root, Some((pos.x, pos.y)));
+                        let onboarding_done = state.onboarding_completed.load(Ordering::SeqCst);
+                        let _ = persist_config(
+                            &state.config_path,
+                            &vault_root,
+                            Some((pos.x, pos.y)),
+                            onboarding_done,
+                        );
                     };
                 }
                 WindowEvent::Focused(true) if is_paper_window_label(&label) => {
@@ -1180,6 +1375,11 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_vault_config,
             set_vault_path,
+            get_onboarding_status,
+            set_onboarding_completed,
+            get_system_permissions,
+            request_system_permission,
+            open_system_permission_settings,
             get_note,
             save_note,
             delete_note,
@@ -1196,6 +1396,13 @@ pub fn run() {
             list_tags,
             list_referenced_apps,
             list_system_apps,
+            list_shell_options,
+            get_shell_history_for_date,
+            list_available_browsers,
+            get_browser_history,
+            open_full_disk_access_settings,
+            complete_git_paths,
+            list_git_commits,
             attach_file_to_note,
             save_pasted_image,
             take_screenshot,
@@ -1244,5 +1451,21 @@ mod tests {
         assert!(next.0 <= 1920 - 480);
         assert!(next.1 <= 1080 - 540);
         assert_eq!(next, (232, 132));
+    }
+
+    #[test]
+    fn persists_and_reloads_onboarding_status_and_vault_config() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let cfg_path = tmp.path().join("config.json");
+        let vault_dir = tmp.path().join("Vault");
+
+        let (_, _, initial_done) = load_or_init_config(&cfg_path);
+        assert!(!initial_done);
+
+        persist_config(&cfg_path, &vault_dir, Some((100, 200)), true).expect("persist");
+        let (loaded_vault, loaded_pos, loaded_done) = load_or_init_config(&cfg_path);
+        assert_eq!(loaded_vault, vault_dir);
+        assert_eq!(loaded_pos, Some((100, 200)));
+        assert!(loaded_done);
     }
 }

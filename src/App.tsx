@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   FileText,
+  HelpCircle,
   Search,
   SlidersHorizontal,
   StickyNote,
@@ -17,6 +18,7 @@ import {
   deleteNote,
   getNote,
   getNoteStyles,
+  getOnboardingStatus,
   getOverlayState,
   getVaultConfig,
   hideOverlay,
@@ -33,6 +35,7 @@ import {
   reindexVault,
   replaceNoteStyles,
   saveNote,
+  setOnboardingCompleted,
   setVaultPath,
   takeScreenshot,
 } from "./api/tauri";
@@ -41,6 +44,7 @@ import { NoteCard } from "./components/NoteCard";
 import { NoteDetailModal } from "./components/NoteDetailModal";
 import { QuickCaptureModal } from "./components/QuickCaptureModal";
 import { ReportModal } from "./components/ReportModal";
+import { WelcomeModal } from "./components/WelcomeModal";
 import type {
   AppCount,
   DaylogPreferences,
@@ -56,6 +60,10 @@ import {
   makeIsoDate,
   todayIso,
 } from "./utils/date";
+import {
+  loadLocalOnboardingCompleted,
+  saveLocalOnboardingCompleted,
+} from "./utils/onboarding";
 import {
   DEFAULT_PREFERENCES,
   PREFERENCES_STORAGE_KEY,
@@ -174,6 +182,7 @@ export function App() {
   const [customizerOpen, setCustomizerOpen] = useState(false);
   const [quickOpen, setQuickOpen] = useState(false);
   const [reportOpen, setReportOpen] = useState(false);
+  const [welcomeOpen, setWelcomeOpen] = useState(false);
   const [newDayPickerOpen, setNewDayPickerOpen] = useState(false);
   const [newDayValue, setNewDayValue] = useState<number>(() => new Date().getDate());
   const [toast, setToast] = useState<string | null>(null);
@@ -342,11 +351,20 @@ export function App() {
     if (!isTauriRuntime()) {
       void syncNoteStyles();
       void refreshMural();
+      if (!loadLocalOnboardingCompleted()) {
+        setWelcomeOpen(true);
+      }
       return;
     }
     void (async () => {
-      const cfg = await getVaultConfig();
+      const [cfg, onboardingDone] = await Promise.all([
+        getVaultConfig(),
+        getOnboardingStatus().catch(() => true),
+      ]);
       setVaultPathState(cfg.vaultPath);
+      if (!onboardingDone) {
+        setWelcomeOpen(true);
+      }
       const sysApps = await listSystemApps(false);
       setSystemApps(sysApps);
       await syncNoteStyles();
@@ -452,7 +470,7 @@ export function App() {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      if (activeNoteDate || quickOpen || reportOpen) return;
+      if (activeNoteDate || quickOpen || reportOpen || welcomeOpen) return;
       if (newDayPickerOpen) {
         setNewDayPickerOpen(false);
         return;
@@ -465,7 +483,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [activeNoteDate, quickOpen, reportOpen, newDayPickerOpen, customizerOpen, closeOverlay]);
+  }, [activeNoteDate, quickOpen, reportOpen, welcomeOpen, newDayPickerOpen, customizerOpen, closeOverlay]);
 
   const persistNote = useCallback(
     async (date: string, text: string) => {
@@ -708,6 +726,7 @@ export function App() {
       });
       await register("daylog:quick-note", () => setQuickOpen(true));
       await register("daylog:open-report", () => setReportOpen(true));
+      await register("daylog:open-welcome", () => setWelcomeOpen(true));
       await register<boolean>("daylog:capture-screenshot", (payload) => {
         void handleCaptureScreenshot(payload ?? true, todayIso());
       });
@@ -725,6 +744,34 @@ export function App() {
       for (const unlisten of unlisteners) unlisten();
     };
   }, [handleCaptureScreenshot, refreshMural, startOverlayShow, runOverlayHide]);
+
+  const handleRefreshSystemApps = useCallback(async () => {
+    if (!isTauriRuntime()) return;
+    try {
+      const refreshed = await listSystemApps(true);
+      setSystemApps(refreshed);
+    } catch {
+      // ignore refresh error
+    }
+  }, []);
+
+  const handleCompleteWelcome = useCallback(
+    async (options?: { openTodayNote?: boolean }) => {
+      setWelcomeOpen(false);
+      saveLocalOnboardingCompleted(true);
+      if (isTauriRuntime()) {
+        try {
+          await setOnboardingCompleted(true);
+        } catch {
+          // ignore persistence error
+        }
+      }
+      if (options?.openTodayNote) {
+        await openNoteForDate(todayIso());
+      }
+    },
+    [openNoteForDate]
+  );
 
   const handleChangeVaultFolder = async () => {
     if (!isTauriRuntime()) {
@@ -966,6 +1013,19 @@ export function App() {
           <button
             type="button"
             className="btn btn-icon btn-ghost"
+            onClick={() => {
+              setCustomizerOpen(false);
+              setWelcomeOpen(true);
+            }}
+            title="Guia de boas-vindas e permissões"
+            aria-label="Abrir guia de boas-vindas e permissões"
+          >
+            <HelpCircle size={16} />
+          </button>
+
+          <button
+            type="button"
+            className="btn btn-icon btn-ghost"
             onClick={() => void closeOverlay()}
             title="Ocultar overlay (Esc)"
             aria-label="Ocultar overlay"
@@ -1143,6 +1203,10 @@ export function App() {
         vaultPath={vaultPath}
         onChangeVaultFolder={handleChangeVaultFolder}
         onReindex={handleReindex}
+        onOpenWelcome={() => {
+          setCustomizerOpen(false);
+          setWelcomeOpen(true);
+        }}
       />
 
       {/* Modal de Visualização / Edição / Exportação (PDF & Markdown) da Nota */}
@@ -1185,6 +1249,15 @@ export function App() {
         onClose={() => setReportOpen(false)}
         availableTags={tags}
         availableApps={apps}
+        onNotify={notify}
+      />
+
+      <WelcomeModal
+        open={welcomeOpen}
+        vaultPath={vaultPath}
+        onComplete={handleCompleteWelcome}
+        onChangeVaultFolder={handleChangeVaultFolder}
+        onRefreshSystemApps={handleRefreshSystemApps}
         onNotify={notify}
       />
 

@@ -1,6 +1,6 @@
 [package]
 name = "daylog"
-version = "0.1.0-beta"
+version = "0.2.0-beta"
 description = "Documentação diária de atividades em Markdown com Live Preview, referências @, tags # e relatórios offline."
 authors = ["Gilles Silvano"]
 edition = "2021"
@@ -24,6 +24,7 @@ chrono = { version = "0.4", features = ["serde"] }
 regex = "1"
 dirs = "6"
 base64 = "0.22"
+tempfile = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
@@ -45,6 +46,3 @@ objc2-foundation = { version = "0.3", features = [
     "NSURL",
 ] }
 objc2-web-kit = { version = "0.3", features = ["WKWebView"] }
-
-[dev-dependencies]
-tempfile = "3"

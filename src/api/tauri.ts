@@ -5,15 +5,23 @@ import { printHtmlAsPdf } from "../utils/markdown";
 import type {
   AppCount,
   AttachmentResult,
+  BrowserHistoryResponse,
+  BrowserProfile,
+  GitCommitsResult,
+  GitPathSuggestion,
   NoteExportResult,
   NoteFilter,
   NoteStyleMap,
   NoteStyleSnapshot,
   NoteStylesState,
   NoteSummary,
+  PermissionId,
   ReportRequest,
   ReportResult,
+  ShellHistoryResponse,
+  ShellOption,
   SystemApp,
+  SystemPermissionsSnapshot,
   TagCount,
   VaultConfig,
 } from "../types";
@@ -60,6 +68,31 @@ export async function getVaultConfig(): Promise<VaultConfig> {
   return invoke<VaultConfig>("get_vault_config");
 }
 
+export async function getOnboardingStatus(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>("get_onboarding_status");
+}
+
+export async function setOnboardingCompleted(completed: boolean): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>("set_onboarding_completed", { completed });
+}
+
+export async function getSystemPermissions(): Promise<SystemPermissionsSnapshot> {
+  return invoke<SystemPermissionsSnapshot>("get_system_permissions");
+}
+
+export async function requestSystemPermission(
+  permissionId: PermissionId
+): Promise<SystemPermissionsSnapshot> {
+  return invoke<SystemPermissionsSnapshot>("request_system_permission", { permissionId });
+}
+
+export async function openSystemPermissionSettings(permissionId: PermissionId): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>("open_system_permission_settings", { permissionId });
+}
+
 export async function setVaultPath(newPath: string): Promise<VaultConfig> {
   return invoke<VaultConfig>("set_vault_path", { newPath });
 }
@@ -78,6 +111,15 @@ export async function pickFileToAttach(): Promise<string | null> {
     directory: false,
     multiple: false,
     title: "Selecionar arquivo para copiar e anexar à nota",
+  });
+  return typeof selected === "string" ? selected : null;
+}
+
+export async function pickGitRepoFolder(): Promise<string | null> {
+  const selected = await open({
+    directory: true,
+    multiple: false,
+    title: "Selecionar repositório Git",
   });
   return typeof selected === "string" ? selected : null;
 }
@@ -162,6 +204,72 @@ export async function listReferencedApps(): Promise<AppCount[]> {
 
 export async function listSystemApps(refresh = false): Promise<SystemApp[]> {
   return invoke<SystemApp[]>("list_system_apps", { refresh });
+}
+
+export async function listShellOptions(): Promise<ShellOption[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<ShellOption[]>("list_shell_options");
+}
+
+export async function getShellHistoryForDate(
+  date: string,
+  shell?: string | null
+): Promise<ShellHistoryResponse> {
+  if (!isTauriRuntime()) {
+    return {
+      date,
+      os: "web",
+      defaultShell: "zsh",
+      requestedShell: (shell as ShellHistoryResponse["requestedShell"]) || "zsh",
+      entries: [],
+      untimestampedEntries: [],
+      sources: [],
+    };
+  }
+  return invoke<ShellHistoryResponse>("get_shell_history_for_date", {
+    date,
+    shell: shell ?? null,
+  });
+}
+
+export async function listAvailableBrowsers(): Promise<BrowserProfile[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<BrowserProfile[]>("list_available_browsers");
+}
+
+export async function getBrowserHistory(
+  date: string,
+  browserIds: string[]
+): Promise<BrowserHistoryResponse> {
+  if (!isTauriRuntime()) {
+    return { date, visits: [], warnings: [] };
+  }
+  return invoke<BrowserHistoryResponse>("get_browser_history", {
+    date,
+    browserIds,
+  });
+}
+
+export async function openFullDiskAccessSettings(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  return invoke<void>("open_full_disk_access_settings");
+}
+
+export async function completeGitPaths(input: string): Promise<GitPathSuggestion[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<GitPathSuggestion[]>("complete_git_paths", { input });
+}
+
+export async function listGitCommits(
+  repoPath: string,
+  date: string,
+  allBranches = true
+): Promise<GitCommitsResult> {
+  return invoke<GitCommitsResult>("list_git_commits", {
+    repoPath,
+    date,
+    allBranches,
+  });
 }
 
 export async function attachFileToNote(

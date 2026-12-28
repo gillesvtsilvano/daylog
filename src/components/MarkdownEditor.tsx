@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   EditorSelection,
   EditorState,
@@ -20,6 +20,7 @@ import { markdown, markdownKeymap, markdownLanguage } from "@codemirror/lang-mar
 import { languages } from "@codemirror/language-data";
 import {
   autocompletion,
+  startCompletion,
   type Completion,
   type CompletionContext,
   type CompletionResult,
@@ -27,15 +28,31 @@ import {
 import hljs from "highlight.js";
 import {
   attachFileToNote,
+  completeGitPaths,
   isTauriRuntime,
+  listAvailableBrowsers,
+  listShellOptions,
   openAttachmentExternally,
   openExternalUrl,
   pickFileToAttach,
+  pickGitRepoFolder,
   readNoteAttachmentText,
   resolveNoteAssetUrl,
   savePastedImage,
 } from "../api/tauri";
-import type { SystemApp, TagCount } from "../types";
+import type {
+  BrowserProfile,
+  GitPathSuggestion,
+  RecentGitRepo,
+  ShellOption,
+  SystemApp,
+  TagCount,
+} from "../types";
+import { filterRecentGitRepos, loadRecentGitRepos } from "../utils/git";
+import { FALLBACK_SHELL_OPTIONS } from "../utils/shellHistory";
+import { BrowserHistoryModal } from "./BrowserHistoryModal";
+import { GitCommitsModal } from "./GitCommitsModal";
+import { ShellHistoryModal } from "./ShellHistoryModal";
 
 const IMAGE_EXTS = new Set(["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif"]);
 const CODE_EXT_LANG: Record<string, string> = {
@@ -1058,6 +1075,166 @@ const markdownFormatKeymap = keymap.of([
   { key: "Mod-`", run: toggleInlineWrap("`") },
 ]);
 
+let cachedAvailableBrowsers: BrowserProfile[] | null = null;
+let cachedShellOptions: ShellOption[] | null = null;
+
+export function buildShellAutocompleteOptions(
+  shellOptions: ShellOption[],
+  onSelectShell: (shell: string | null, from: number, to: number) => void
+): Completion[] {
+  const effective = shellOptions.length > 0 ? shellOptions : FALLBACK_SHELL_OPTIONS;
+  const defaultShell = effective.find((opt) => opt.isDefault) ?? effective[0];
+
+  const defaultEntry: Completion = {
+    label: "@shell",
+    detail: `Histórico do shell padrão (${defaultShell.label}) na data da nota`,
+    type: "keyword",
+    boost: 96,
+    apply: (_view, _completion, from, to) => {
+      onSelectShell(null, from, to);
+    },
+  };
+
+  const specificEntries: Completion[] = effective.map((opt) => ({
+    label: `@shell:${opt.name}`,
+    detail: opt.isDefault
+      ? `Histórico do ${opt.label} na data da nota (padrão)`
+      : opt.detected
+        ? `Histórico do ${opt.label} na data da nota`
+        : `Histórico do ${opt.label}`,
+    type: "keyword",
+    boost: opt.isDefault ? 93 : opt.detected ? 89 : 75,
+    apply: (_view, _completion, from, to) => {
+      onSelectShell(opt.name, from, to);
+    },
+  }));
+
+  return [defaultEntry, ...specificEntries];
+}
+
+export function formatBrowserCompletionLabel(browser: BrowserProfile): string {
+  const base = browser.profileName
+    ? `${browser.browserName} (${browser.profileName})`
+    : browser.browserName;
+  return `@browser:${base}`;
+}
+
+export function buildBrowserAutocompleteOptions(
+  browsers: BrowserProfile[],
+  onSelectBrowser: (browser: BrowserProfile, from: number, to: number) => void,
+  onUnavailable: (from: number, to: number) => void
+): Completion[] {
+  if (browsers.length === 0) {
+    return [
+      {
+        label: "@browser:",
+        detail: "Nenhum navegador compatível detectado",
+        type: "keyword",
+        boost: 85,
+        apply: (_view, _completion, from, to) => {
+          onUnavailable(from, to);
+        },
+      },
+    ];
+  }
+
+  return browsers.map(
+    (browser): Completion => ({
+      label: formatBrowserCompletionLabel(browser),
+      detail: browser.accessible
+        ? "Sites acessados no dia da nota"
+        : "Requer Acesso Total ao Disco",
+      type: "keyword",
+      boost: 85,
+      apply: (_view, _completion, from, to) => {
+        onSelectBrowser(browser, from, to);
+      },
+    })
+  );
+}
+
+export function buildGitPathAutocompleteOptions(
+  suggestions: GitPathSuggestion[],
+  recentRepos: RecentGitRepo[],
+  rawQuery: string,
+  callbacks: {
+    onSelectRepo: (repoPath: string, from: number, to: number) => void;
+    onSelectFolder: (view: EditorView, folderPath: string, from: number, to: number) => void;
+    onPickFolderDialog: (from: number, to: number) => void;
+  }
+): Completion[] {
+  const options: Completion[] = [];
+  const seenResolved = new Set<string>();
+  const trimmed = rawQuery.trim();
+  const isPathQuery =
+    trimmed.startsWith("~") ||
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("\\") ||
+    trimmed.includes("/") ||
+    trimmed.includes("\\") ||
+    /^[a-zA-Z]:/.test(trimmed);
+
+  // Repositórios recentes aparecem primeiro quando a busca é vazia ou por nome curto
+  if (!isPathQuery) {
+    const matchedRecents = filterRecentGitRepos(recentRepos, trimmed);
+    for (const repo of matchedRecents) {
+      if (seenResolved.has(repo.repoRoot)) continue;
+      seenResolved.add(repo.repoRoot);
+      options.push({
+        label: `@git:${repo.repoRoot}`,
+        displayLabel: `@git:${repo.repoRoot}`,
+        detail: `Recente · ${repo.projectName}`,
+        type: "class",
+        boost: 98,
+        apply: (_view, _completion, from, to) => {
+          callbacks.onSelectRepo(repo.repoRoot, from, to);
+        },
+      });
+    }
+  }
+
+  for (const item of suggestions) {
+    if (seenResolved.has(item.resolvedPath)) continue;
+    seenResolved.add(item.resolvedPath);
+    if (item.isGitRepo) {
+      options.push({
+        label: `@git:${item.path}`,
+        displayLabel: `@git:${item.path}`,
+        detail: "Repositório Git · ver commits",
+        type: "class",
+        boost: 95,
+        apply: (_view, _completion, from, to) => {
+          callbacks.onSelectRepo(item.resolvedPath, from, to);
+        },
+      });
+    } else {
+      options.push({
+        label: `@git:${item.path}`,
+        displayLabel: `@git:${item.path}`,
+        detail: "Pasta · navegar",
+        type: "file",
+        boost: 70,
+        apply: (view, _completion, from, to) => {
+          callbacks.onSelectFolder(view, item.path, from, to);
+        },
+      });
+    }
+  }
+
+  options.push({
+    label: "@git:escolher-pasta",
+    displayLabel: "@git: Escolher pasta...",
+    detail: "Abrir seletor de diretório do sistema",
+    type: "keyword",
+    boost: 10,
+    apply: (_view, _completion, from, to) => {
+      callbacks.onPickFolderDialog(from, to);
+    },
+  });
+
+  return options;
+}
+
 interface MarkdownEditorProps {
   date: string;
   value: string;
@@ -1068,6 +1245,7 @@ interface MarkdownEditorProps {
   spellCheck?: boolean;
   placeholderText?: string;
   focusSignal?: number;
+  gitPickerSignal?: number;
 }
 
 export function MarkdownEditor({
@@ -1080,19 +1258,247 @@ export function MarkdownEditor({
   spellCheck = true,
   placeholderText,
   focusSignal,
+  gitPickerSignal,
 }: MarkdownEditorProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
-  const latestProps = useRef({ date, onChange, tags, systemApps, onNotify });
-  latestProps.current = { date, onChange, tags, systemApps, onNotify };
+  const pendingBrowserInsertPosRef = useRef<number | null>(null);
+  const pendingGitInsertPosRef = useRef<number | null>(null);
+  const pendingShellInsertPosRef = useRef<number | null>(null);
+  const [availableBrowsers, setAvailableBrowsers] = useState<BrowserProfile[]>(
+    () => cachedAvailableBrowsers ?? []
+  );
+  const [shellOptions, setShellOptions] = useState<ShellOption[]>(
+    () => cachedShellOptions ?? FALLBACK_SHELL_OPTIONS
+  );
+  const [selectedBrowser, setSelectedBrowser] = useState<BrowserProfile | null>(null);
+  const [gitModalOpen, setGitModalOpen] = useState(false);
+  const [gitInitialRepoPath, setGitInitialRepoPath] = useState<string | null>(null);
+  const [shellHistoryModalState, setShellHistoryModalState] = useState<{
+    open: boolean;
+    initialShell: string | null;
+  }>({ open: false, initialShell: null });
+  const latestProps = useRef({
+    date,
+    onChange,
+    tags,
+    systemApps,
+    availableBrowsers,
+    shellOptions,
+    onNotify,
+  });
+  latestProps.current = {
+    date,
+    onChange,
+    tags,
+    systemApps,
+    availableBrowsers,
+    shellOptions,
+    onNotify,
+  };
+
+  const openGitModalWithPath = (repoPath: string | null, insertPos?: number) => {
+    const view = viewRef.current;
+    pendingGitInsertPosRef.current =
+      insertPos !== undefined ? insertPos : (view?.state.selection.main.head ?? null);
+    setGitInitialRepoPath(repoPath);
+    setGitModalOpen(true);
+  };
+
+  const openGitFolderPickerFlow = (insertPos?: number) => {
+    if (!isTauriRuntime()) {
+      latestProps.current.onNotify("O comando @git requer o aplicativo desktop Daylog.");
+      return;
+    }
+    void (async () => {
+      try {
+        const picked = await pickGitRepoFolder();
+        if (!picked) {
+          viewRef.current?.focus();
+          return;
+        }
+        openGitModalWithPath(picked, insertPos);
+      } catch (err) {
+        latestProps.current.onNotify(`Erro ao selecionar pasta Git: ${String(err)}`);
+      }
+    })();
+  };
+
+  const gitFlowRef = useRef({ openGitModalWithPath, openGitFolderPickerFlow });
+  gitFlowRef.current = { openGitModalWithPath, openGitFolderPickerFlow };
+
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let active = true;
+    void listAvailableBrowsers()
+      .then((found) => {
+        cachedAvailableBrowsers = found;
+        if (active) setAvailableBrowsers(found);
+      })
+      .catch(() => {
+        // ignore discovery error silently until user invokes @browser
+      });
+    void listShellOptions()
+      .then((found) => {
+        if (found.length > 0) {
+          cachedShellOptions = found;
+          if (active) setShellOptions(found);
+        }
+      })
+      .catch(() => {
+        // mantém fallback estático de shells suportados
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!hostRef.current) return;
 
-    const daylogCompletion = (context: CompletionContext): CompletionResult | null => {
-      // 1) Autocomplete para @ (arquivos, aplicativos, snippets)
+    const daylogCompletion = async (
+      context: CompletionContext
+    ): Promise<CompletionResult | null> => {
+      // 1a) Autocomplete específico para @git:<caminho_repositório>
+      const gitMatch = context.matchBefore(/(?:^|[\s(\[,;])@git:([^\n]*)$/);
+      if (gitMatch) {
+        const atIdx = gitMatch.text.indexOf("@git:");
+        const from = gitMatch.from + atIdx;
+        const rawQuery = gitMatch.text.slice(atIdx + "@git:".length);
+        const recentRepos = loadRecentGitRepos();
+
+        let suggestions: GitPathSuggestion[] = [];
+        if (isTauriRuntime()) {
+          try {
+            suggestions = await completeGitPaths(rawQuery);
+          } catch {
+            suggestions = [];
+          }
+          if (context.aborted) return null;
+        }
+
+        // Evita manter o popup preso se o usuário digitou espaço em texto comum sem nenhum match
+        const matchedRecents = filterRecentGitRepos(recentRepos, rawQuery);
+        if (rawQuery.includes(" ") && suggestions.length === 0 && matchedRecents.length === 0) {
+          return null;
+        }
+
+        const gitOptions = buildGitPathAutocompleteOptions(suggestions, recentRepos, rawQuery, {
+          onSelectRepo: (repoPath, optFrom, optTo) => {
+            const view = viewRef.current;
+            if (!view) return;
+            view.dispatch({ changes: { from: optFrom, to: optTo, insert: "" } });
+            gitFlowRef.current.openGitModalWithPath(repoPath, optFrom);
+          },
+          onSelectFolder: (view, folderPath, optFrom, optTo) => {
+            const insert = `@git:${folderPath}`;
+            view.dispatch({
+              changes: { from: optFrom, to: optTo, insert },
+              selection: { anchor: optFrom + insert.length },
+            });
+            window.requestAnimationFrame(() => {
+              startCompletion(view);
+            });
+          },
+          onPickFolderDialog: (optFrom, optTo) => {
+            const view = viewRef.current;
+            if (!view) return;
+            view.dispatch({ changes: { from: optFrom, to: optTo, insert: "" } });
+            gitFlowRef.current.openGitFolderPickerFlow(optFrom);
+          },
+        });
+
+        return {
+          from,
+          options: gitOptions,
+          filter: false,
+        };
+      }
+
+      // 1b) Autocomplete específico para @browser:<navegador> (suporta espaços no nome do navegador)
+      const browserMatch = context.matchBefore(/@browser:[\p{L}\p{N}\s()._-]*$/u);
+      if (browserMatch) {
+        const afterColon = browserMatch.text.slice("@browser:".length).trim().toLowerCase();
+        const browserOptions = buildBrowserAutocompleteOptions(
+          latestProps.current.availableBrowsers,
+          (browser, from, to) => {
+            const view = viewRef.current;
+            if (!view) return;
+            view.dispatch({ changes: { from, to, insert: "" } });
+            pendingBrowserInsertPosRef.current = from;
+            setSelectedBrowser(browser);
+          },
+          (from, to) => {
+            const view = viewRef.current;
+            if (!view) return;
+            view.dispatch({ changes: { from, to, insert: "" } });
+            latestProps.current.onNotify(
+              isTauriRuntime()
+                ? "Nenhum navegador compatível com histórico local foi encontrado."
+                : "O comando @browser requer o aplicativo desktop Daylog."
+            );
+          }
+        );
+
+        // Evita manter o popup preso caso o usuário siga digitando texto normal após um espaço sem match
+        const tokens = afterColon.split(/\s+/).filter(Boolean);
+        if (
+          afterColon.includes(" ") &&
+          !browserOptions.some((opt) => {
+            const lower = opt.label.toLowerCase();
+            return tokens.every((tok) => lower.includes(tok));
+          })
+        ) {
+          return null;
+        }
+
+        return {
+          from: browserMatch.from,
+          options: browserOptions,
+        };
+      }
+
+      // 1c) Autocomplete geral para @ (arquivos, terminal, git, navegadores, snippets, aplicativos)
       const atMatch = context.matchBefore(/@[\p{L}\p{N}_:./-]*$/u);
       if (atMatch) {
+        const shellCompletions = buildShellAutocompleteOptions(
+          latestProps.current.shellOptions,
+          (shellName, from, to) => {
+            const view = viewRef.current;
+            if (!view) return;
+            view.dispatch({ changes: { from, to, insert: "" } });
+            if (!isTauriRuntime()) {
+              latestProps.current.onNotify(
+                "O comando @shell requer o aplicativo desktop Daylog."
+              );
+              return;
+            }
+            pendingShellInsertPosRef.current = from;
+            setShellHistoryModalState({ open: true, initialShell: shellName });
+          }
+        );
+
+        const browserOptions = buildBrowserAutocompleteOptions(
+          latestProps.current.availableBrowsers,
+          (browser, from, to) => {
+            const view = viewRef.current;
+            if (!view) return;
+            view.dispatch({ changes: { from, to, insert: "" } });
+            pendingBrowserInsertPosRef.current = from;
+            setSelectedBrowser(browser);
+          },
+          (from, to) => {
+            const view = viewRef.current;
+            if (!view) return;
+            view.dispatch({ changes: { from, to, insert: "" } });
+            latestProps.current.onNotify(
+              isTauriRuntime()
+                ? "Nenhum navegador compatível com histórico local foi encontrado."
+                : "O comando @browser requer o aplicativo desktop Daylog."
+            );
+          }
+        );
+
         const options: Completion[] = [
           {
             label: "@arquivo",
@@ -1122,6 +1528,24 @@ export function MarkdownEditor({
               })();
             },
           },
+          {
+            label: "@git:",
+            detail: "Importar commits Git (@git:<caminho_repositório>)",
+            type: "keyword",
+            boost: 95,
+            apply: (view, _completion, from, to) => {
+              const insert = "@git:";
+              view.dispatch({
+                changes: { from, to, insert },
+                selection: { anchor: from + insert.length },
+              });
+              window.requestAnimationFrame(() => {
+                startCompletion(view);
+              });
+            },
+          },
+          ...shellCompletions,
+          ...browserOptions,
           ...SNIPPET_LANGUAGES.map(
             (lang): Completion => ({
               label: `@snippet:${lang.label}`,
@@ -1236,7 +1660,7 @@ export function MarkdownEditor({
         EditorView.lineWrapping,
         placeholder(
           placeholderText ??
-            "Escreva suas atividades de hoje em Markdown...\n\nDicas:\n• Digite @ para referenciar @arquivo (cópia local), @app ou @snippet de código\n• Digite # para adicionar tags (ex.: #homeoffice #reuniao)\n• Pressione Cmd+V para colar prints diretamente aqui"
+            "Escreva suas atividades de hoje em Markdown...\n\nDicas:\n• Digite @ para referenciar @arquivo, @shell[:nome], @git:<caminho>, @browser:<navegador>, @app ou @snippet\n• Digite # para adicionar tags (ex.: #homeoffice #reuniao)\n• Pressione Cmd+V para colar prints diretamente aqui"
         ),
         autocompletion({
           override: [daylogCompletion],
@@ -1300,5 +1724,147 @@ export function MarkdownEditor({
     return () => window.clearTimeout(timer);
   }, [focusSignal]);
 
-  return <div ref={hostRef} className="cm-wrapper" />;
+  // Aciona fluxo de seleção Git quando o usuário clica no botão "Git" da subbarra
+  useEffect(() => {
+    if (!gitPickerSignal) return;
+    if (!isTauriRuntime()) {
+      latestProps.current.onNotify("O comando @git requer o aplicativo desktop Daylog.");
+      return;
+    }
+    const recents = loadRecentGitRepos();
+    const pos = viewRef.current?.state.selection.main.head;
+    if (recents.length > 0) {
+      gitFlowRef.current.openGitModalWithPath(recents[0].repoRoot, pos);
+    } else {
+      gitFlowRef.current.openGitFolderPickerFlow(pos);
+    }
+  }, [gitPickerSignal]);
+
+  const handleInsertBrowserSites = (markdownSnippet: string, count: number) => {
+    const view = viewRef.current;
+    if (!view || !markdownSnippet) return;
+    const docLen = view.state.doc.length;
+    const rawPos = pendingBrowserInsertPosRef.current ?? view.state.selection.main.head;
+    const pos = Math.max(0, Math.min(rawPos, docLen));
+    pendingBrowserInsertPosRef.current = null;
+
+    const prefix = pos > 0 && view.state.doc.sliceString(pos - 1, pos) !== "\n" ? "\n" : "";
+    const suffix = pos < docLen && view.state.doc.sliceString(pos, pos + 1) === "\n" ? "" : "\n";
+    const insert = `${prefix}${markdownSnippet}${suffix}`;
+
+    view.dispatch({
+      changes: { from: pos, to: pos, insert },
+      selection: { anchor: pos + insert.length },
+    });
+    view.focus();
+    latestProps.current.onNotify(
+      count === 1 ? "1 site adicionado à nota" : `${count} sites adicionados à nota`
+    );
+  };
+
+  const handleInsertGitCommits = (
+    markdownSnippet: string,
+    count: number,
+    projectName: string
+  ) => {
+    const view = viewRef.current;
+    if (!view || !markdownSnippet) return;
+    const docLen = view.state.doc.length;
+    const rawPos = pendingGitInsertPosRef.current ?? view.state.selection.main.head;
+    const pos = Math.max(0, Math.min(rawPos, docLen));
+    pendingGitInsertPosRef.current = null;
+
+    const prefix = pos > 0 && view.state.doc.sliceString(pos - 1, pos) !== "\n" ? "\n" : "";
+    const suffix = pos < docLen && view.state.doc.sliceString(pos, pos + 1) === "\n" ? "" : "\n";
+    const insert = `${prefix}${markdownSnippet}${suffix}`;
+
+    view.dispatch({
+      changes: { from: pos, to: pos, insert },
+      selection: { anchor: pos + insert.length },
+    });
+    view.focus();
+    latestProps.current.onNotify(
+      count === 1
+        ? `1 commit de ${projectName} adicionado à nota`
+        : `${count} commits de ${projectName} adicionados à nota`
+    );
+  };
+
+  const handleInsertShellCommands = (markdownSnippet: string, count: number) => {
+    const view = viewRef.current;
+    if (!view || !markdownSnippet) return;
+    const docLen = view.state.doc.length;
+    const rawPos = pendingShellInsertPosRef.current ?? view.state.selection.main.head;
+    const pos = Math.max(0, Math.min(rawPos, docLen));
+    pendingShellInsertPosRef.current = null;
+
+    const prefix = pos > 0 && view.state.doc.sliceString(pos - 1, pos) !== "\n" ? "\n" : "";
+    const suffix = pos < docLen && view.state.doc.sliceString(pos, pos + 1) === "\n" ? "" : "\n";
+    const insert = `${prefix}${markdownSnippet}${suffix}`;
+
+    view.dispatch({
+      changes: { from: pos, to: pos, insert },
+      selection: { anchor: pos + insert.length },
+    });
+    view.focus();
+    latestProps.current.onNotify(
+      count === 1 ? "1 comando adicionado à nota" : `${count} comandos adicionados à nota`
+    );
+  };
+
+  return (
+    <>
+      <div ref={hostRef} className="cm-wrapper" />
+      <BrowserHistoryModal
+        open={selectedBrowser !== null}
+        date={date}
+        browser={selectedBrowser}
+        onClose={() => {
+          setSelectedBrowser(null);
+          pendingBrowserInsertPosRef.current = null;
+          viewRef.current?.focus();
+        }}
+        onInsert={handleInsertBrowserSites}
+        onNotify={onNotify}
+        onBrowsersRefreshed={(updatedList, updatedBrowser) => {
+          cachedAvailableBrowsers = updatedList;
+          setAvailableBrowsers(updatedList);
+          if (updatedBrowser) {
+            setSelectedBrowser(updatedBrowser);
+          }
+        }}
+      />
+      <GitCommitsModal
+        open={gitModalOpen}
+        date={date}
+        initialRepoPath={gitInitialRepoPath}
+        noteContent={value}
+        onClose={() => {
+          setGitModalOpen(false);
+          setGitInitialRepoPath(null);
+          pendingGitInsertPosRef.current = null;
+          viewRef.current?.focus();
+        }}
+        onInsert={handleInsertGitCommits}
+        onNotify={onNotify}
+      />
+      <ShellHistoryModal
+        open={shellHistoryModalState.open}
+        date={date}
+        initialShell={shellHistoryModalState.initialShell}
+        shellOptions={shellOptions}
+        onClose={() => {
+          setShellHistoryModalState((prev) => ({ ...prev, open: false }));
+          pendingShellInsertPosRef.current = null;
+          viewRef.current?.focus();
+        }}
+        onInsert={handleInsertShellCommands}
+        onNotify={onNotify}
+        onShellOptionsRefreshed={(updatedList) => {
+          cachedShellOptions = updatedList;
+          setShellOptions(updatedList);
+        }}
+      />
+    </>
+  );
 }

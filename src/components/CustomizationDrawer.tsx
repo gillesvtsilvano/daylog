@@ -5,6 +5,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Type,
@@ -38,6 +39,7 @@ interface CustomizationDrawerProps {
   vaultPath: string;
   onChangeVaultFolder: () => Promise<void>;
   onReindex: () => Promise<void>;
+  onOpenWelcome: () => void;
 }
 
 export function CustomizationDrawer({
@@ -49,6 +51,7 @@ export function CustomizationDrawer({
   vaultPath,
   onChangeVaultFolder,
   onReindex,
+  onOpenWelcome,
 }: CustomizationDrawerProps) {
   if (!open) return null;
 
@@ -494,6 +497,9 @@ export function CustomizationDrawer({
               disabled={JSON.stringify(preferences) === JSON.stringify(DEFAULT_PREFERENCES)}
             >
               <RotateCcw size={14} /> Restaurar padrões
+            </button>
+            <button type="button" className="btn" onClick={onOpenWelcome}>
+              <ShieldCheck size={14} /> Boas-vindas e permissões
             </button>
           </div>
 

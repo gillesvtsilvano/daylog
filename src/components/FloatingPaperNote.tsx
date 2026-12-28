@@ -8,6 +8,7 @@ import {
   Download,
   Edit3,
   Eye,
+  GitCommitHorizontal,
   Palette,
   Paperclip,
   Printer,
@@ -151,6 +152,7 @@ export function FloatingPaperNote() {
   const [tags, setTags] = useState<TagCount[]>([]);
   const [systemApps, setSystemApps] = useState<SystemApp[]>([]);
   const [focusSignal, setFocusSignal] = useState(1);
+  const [gitPickerSignal, setGitPickerSignal] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
 
   const saveTimerRef = useRef<number | null>(null);
@@ -426,10 +428,16 @@ export function FloatingPaperNote() {
     await hidePaperNote();
   }, [flushPendingSaveIfNeeded]);
 
-  // Esc fecha painel aberto, confirmação ou a folha flutuante
+  // Esc fecha painel aberto, confirmação ou a folha flutuante (preserva modais <dialog> abertos)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
+        if (
+          document.querySelector("dialog[open]") ||
+          (e.target instanceof Element && e.target.closest("dialog"))
+        ) {
+          return;
+        }
         if (paperPickerOpen) {
           setPaperPickerOpen(false);
           return;
@@ -881,7 +889,7 @@ export function FloatingPaperNote() {
           <div className="note-sheet-subbar">
             <div className="note-sheet-hints">
               <span>
-                <code>@</code> arquivo / app / snippet
+                <code>@</code> arquivo / git:&lt;pasta&gt; / browser / app / snippet
               </span>
               <span>
                 <code>#</code> tag
@@ -898,6 +906,14 @@ export function FloatingPaperNote() {
                 title={`Inserir horário (${currentTimeHHMM()})`}
               >
                 <Clock size={13} /> Horário
+              </button>
+              <button
+                type="button"
+                className="chip-btn"
+                onClick={() => setGitPickerSignal((n) => n + 1)}
+                title="Importar commits Git da data da nota (@git:<caminho>)"
+              >
+                <GitCommitHorizontal size={13} /> Git
               </button>
               <button
                 type="button"
@@ -955,6 +971,7 @@ export function FloatingPaperNote() {
               onNotify={notify}
               spellCheck={preferences.spellCheck}
               focusSignal={focusSignal}
+              gitPickerSignal={gitPickerSignal}
             />
           )}
         </div>

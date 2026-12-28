@@ -5,6 +5,7 @@ import {
   Download,
   Edit3,
   Eye,
+  GitCommitHorizontal,
   Paperclip,
   Printer,
   Save,
@@ -77,6 +78,7 @@ export function NoteDetailModal({
   const [mode, setMode] = useState<"read" | "edit">(preferences.defaultNoteMode);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [exportingPdf, setExportingPdf] = useState(false);
+  const [gitPickerSignal, setGitPickerSignal] = useState(0);
   const [resolvedReadMarkdown, setResolvedReadMarkdown] = useState<string>(content);
 
   // Abrir/fechar <dialog> nativo
@@ -207,7 +209,10 @@ export function NoteDetailModal({
       data-palette={paperPalette}
       aria-labelledby={titleId}
       {...({ closedby: "any" } as Record<string, string>)}
-      onClose={onClose}
+      onClose={(e) => {
+        if (e.target !== e.currentTarget) return;
+        onClose();
+      }}
     >
       <header className="note-sheet-header">
         <div className="note-sheet-title-wrap">
@@ -309,7 +314,7 @@ export function NoteDetailModal({
         <div className="note-sheet-subbar">
           <div className="note-sheet-hints">
             <span>
-              <code>@</code> arquivo / app / snippet
+              <code>@</code> arquivo / git:&lt;pasta&gt; / browser / app / snippet
             </span>
             <span>
               <code>#</code> tag
@@ -319,6 +324,14 @@ export function NoteDetailModal({
             </span>
           </div>
           <div className="note-sheet-edit-tools">
+            <button
+              type="button"
+              className="chip-btn"
+              onClick={() => setGitPickerSignal((n) => n + 1)}
+              title="Importar commits Git da data da nota (@git:<caminho>)"
+            >
+              <GitCommitHorizontal size={13} /> Git
+            </button>
             <button
               type="button"
               className="chip-btn"
@@ -373,6 +386,7 @@ export function NoteDetailModal({
             systemApps={systemApps}
             onNotify={onNotify}
             spellCheck={preferences.spellCheck}
+            gitPickerSignal={gitPickerSignal}
           />
         )}
       </div>

@@ -1,7 +1,7 @@
 {
   "name": "daylog",
   "private": true,
-  "version": "0.1.0-beta",
+  "version": "0.2.0-beta",
   "type": "module",
   "description": "Aplicativo desktop multiplataforma para documentação diária de atividades em Markdown com Live Preview, referências @, tags # e relatórios offline em PDF e Markdown.",
   "scripts": {

@@ -46,6 +46,112 @@ export interface SystemApp {
   path: string | null;
 }
 
+export type ShellKind = "zsh" | "fish" | "bash" | "powershell" | "cmd";
+
+export interface ShellOption {
+  name: ShellKind;
+  label: string;
+  isDefault: boolean;
+  detected: boolean;
+}
+
+export interface ShellHistoryEntry {
+  id: string;
+  shell: ShellKind;
+  command: string;
+  timestamp: number | null;
+  timeLabel: string | null;
+  sensitive: boolean;
+}
+
+export interface ShellSourceInfo {
+  shell: ShellKind;
+  path: string | null;
+  detected: boolean;
+  hasTimestamps: boolean;
+  matchedCount: number;
+  untimestampedCount: number;
+  note: string | null;
+}
+
+export interface ShellHistoryResponse {
+  date: string;
+  os: string;
+  defaultShell: ShellKind;
+  requestedShell: ShellKind | "all";
+  entries: ShellHistoryEntry[];
+  untimestampedEntries: ShellHistoryEntry[];
+  sources: ShellSourceInfo[];
+}
+
+export type BrowserEngine = "chromium" | "firefox" | "safari";
+
+export interface BrowserProfile {
+  id: string;
+  browserName: string;
+  profileName: string | null;
+  engine: BrowserEngine;
+  accessible: boolean;
+  permissionHint: string | null;
+}
+
+export interface BrowserVisit {
+  url: string;
+  title: string;
+  domain: string;
+  visitedAt: string;
+  timeHhmm: string;
+  visitEpochMs: number;
+  visitCount: number;
+  browserId: string;
+  browserName: string;
+  profileName: string | null;
+}
+
+export interface BrowserHistoryResponse {
+  date: string;
+  visits: BrowserVisit[];
+  warnings: string[];
+}
+
+export interface BrowserInsertOptions {
+  includeTime: boolean;
+  includeBrowser: boolean;
+}
+
+export interface GitPathSuggestion {
+  path: string;
+  resolvedPath: string;
+  name: string;
+  isGitRepo: boolean;
+}
+
+export interface GitCommitItem {
+  hash: string;
+  shortHash: string;
+  dateIso: string;
+  timeHm: string;
+  timestamp: string;
+  authorName: string;
+  authorEmail: string;
+  subject: string;
+  isMerge: boolean;
+}
+
+export interface GitCommitsResult {
+  repoRoot: string;
+  projectName: string;
+  currentUserEmail: string | null;
+  date: string;
+  commits: GitCommitItem[];
+}
+
+export interface RecentGitRepo {
+  repoRoot: string;
+  projectName: string;
+  lastUsedAt: string;
+}
+
 export interface NoteFilter {
   query?: string;
   tag?: string;
@@ -174,4 +280,42 @@ export interface DaylogPreferences {
   spellCheck: boolean;
   quickNoteTimestamp: boolean;
   theme: ThemePreference;
+}
+
+export type PermissionId =
+  | "storage"
+  | "shortcuts"
+  | "screen_recording"
+  | "full_disk_access"
+  | "apps_discovery";
+
+export type PermissionState =
+  | "granted"
+  | "denied"
+  | "not_determined"
+  | "not_required"
+  | "unavailable";
+
+export interface PermissionInfo {
+  id: PermissionId;
+  state: PermissionState;
+  detail: string;
+  canRequest: boolean;
+  canOpenSettings: boolean;
+  requiresRestart: boolean;
+}
+
+export interface SystemPermissionsSnapshot {
+  os: string;
+  vaultPath: string;
+  storage: PermissionInfo;
+  shortcuts: PermissionInfo;
+  screenRecording: PermissionInfo;
+  fullDiskAccess: PermissionInfo;
+  appsDiscovery: PermissionInfo;
+  browsersTotal: number;
+  browsersAccessible: number;
+  safariBlocked: boolean;
+  detectedAppsCount: number;
+  shortcutsRegistered: string[];
 }

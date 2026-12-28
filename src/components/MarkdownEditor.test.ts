@@ -6,7 +6,19 @@ import {
   markdown,
   markdownLanguage,
 } from "@codemirror/lang-markdown";
-import { livePreviewField } from "./MarkdownEditor";
+import {
+  buildBrowserAutocompleteOptions,
+  buildGitPathAutocompleteOptions,
+  buildShellAutocompleteOptions,
+  formatBrowserCompletionLabel,
+  livePreviewField,
+} from "./MarkdownEditor";
+import type {
+  BrowserProfile,
+  GitPathSuggestion,
+  RecentGitRepo,
+  ShellOption,
+} from "../types";
 
 interface DecoEntry {
   from: number;
@@ -231,5 +243,153 @@ describe("MarkdownEditor livePreviewField", () => {
 
     expect(handled).toBe(true);
     expect(nextDoc).toBe("- [ ] Oi 2\n- [ ] ");
+  });
+
+  it("builds @browser:<browser> autocomplete options including multi-profile names and lock state", () => {
+    const browsers: BrowserProfile[] = [
+      {
+        id: "chrome:Default",
+        browserName: "Google Chrome",
+        profileName: "Trabalho",
+        engine: "chromium",
+        accessible: true,
+        permissionHint: null,
+      },
+      {
+        id: "safari:default",
+        browserName: "Safari",
+        profileName: null,
+        engine: "safari",
+        accessible: false,
+        permissionHint: "Requer Acesso Total ao Disco",
+      },
+    ];
+
+    expect(formatBrowserCompletionLabel(browsers[0])).toBe("@browser:Google Chrome (Trabalho)");
+    expect(formatBrowserCompletionLabel(browsers[1])).toBe("@browser:Safari");
+
+    const options = buildBrowserAutocompleteOptions(
+      browsers,
+      () => {},
+      () => {}
+    );
+    expect(options.map((o) => o.label)).toEqual([
+      "@browser:Google Chrome (Trabalho)",
+      "@browser:Safari",
+    ]);
+    expect(options[0].detail).toBe("Sites acessados no dia da nota");
+    expect(options[1].detail).toBe("Requer Acesso Total ao Disco");
+
+    const emptyOptions = buildBrowserAutocompleteOptions(
+      [],
+      () => {},
+      () => {}
+    );
+    expect(emptyOptions).toHaveLength(1);
+    expect(emptyOptions[0].label).toBe("@browser:");
+  });
+
+  it("builds @git:<path> autocomplete options merging recent repos, git repos, folders and picker fallback", () => {
+    const suggestions: GitPathSuggestion[] = [
+      {
+        path: "~/Projetos/daylog",
+        resolvedPath: "/Users/dev/Projetos/daylog",
+        name: "daylog",
+        isGitRepo: true,
+      },
+      {
+        path: "~/Projetos/sandbox/",
+        resolvedPath: "/Users/dev/Projetos/sandbox",
+        name: "sandbox",
+        isGitRepo: false,
+      },
+    ];
+    const recents: RecentGitRepo[] = [
+      {
+        repoRoot: "/Users/dev/Projetos/daylog",
+        projectName: "daylog",
+        lastUsedAt: "2026-12-27T10:00:00Z",
+      },
+      {
+        repoRoot: "/Users/dev/Projetos/api-core",
+        projectName: "api-core",
+        lastUsedAt: "2026-12-26T10:00:00Z",
+      },
+    ];
+
+    // Sem barra: mostra recentes filtrados + filesystem sem duplicar daylog + fallback de pasta
+    const quickOptions = buildGitPathAutocompleteOptions(suggestions, recents, "", {
+      onSelectRepo: () => {},
+      onSelectFolder: () => {},
+      onPickFolderDialog: () => {},
+    });
+    expect(quickOptions.map((o) => o.label)).toEqual([
+      "@git:/Users/dev/Projetos/daylog",
+      "@git:/Users/dev/Projetos/api-core",
+      "@git:~/Projetos/sandbox/",
+      "@git:escolher-pasta",
+    ]);
+    expect(quickOptions[0].detail).toBe("Recente · daylog");
+    expect(quickOptions[2].detail).toBe("Pasta · navegar");
+
+    // Com caminho explícito (~/Projetos/): prioriza filesystem (repo Git vs pasta) + fallback
+    const pathOptions = buildGitPathAutocompleteOptions(suggestions, recents, "~/Projetos/", {
+      onSelectRepo: () => {},
+      onSelectFolder: () => {},
+      onPickFolderDialog: () => {},
+    });
+    expect(pathOptions.map((o) => o.label)).toEqual([
+      "@git:~/Projetos/daylog",
+      "@git:~/Projetos/sandbox/",
+      "@git:escolher-pasta",
+    ]);
+    expect(pathOptions[0].detail).toBe("Repositório Git · ver commits");
+    expect(pathOptions[1].detail).toBe("Pasta · navegar");
+  });
+
+  it("builds @shell (default) and @shell:<name> autocomplete options", () => {
+    const shells: ShellOption[] = [
+      { name: "zsh", label: "Zsh", isDefault: true, detected: true },
+      { name: "fish", label: "Fish", isDefault: false, detected: true },
+      { name: "bash", label: "Bash", isDefault: false, detected: false },
+      { name: "powershell", label: "PowerShell", isDefault: false, detected: false },
+      { name: "cmd", label: "CMD", isDefault: false, detected: false },
+    ];
+
+    const picked: Array<string | null> = [];
+    const options = buildShellAutocompleteOptions(shells, (shell) => {
+      picked.push(shell);
+    });
+
+    expect(options.map((o) => o.label)).toEqual([
+      "@shell",
+      "@shell:zsh",
+      "@shell:fish",
+      "@shell:bash",
+      "@shell:powershell",
+      "@shell:cmd",
+    ]);
+    expect(options[0].detail).toContain("Zsh");
+    expect(options[1].detail).toContain("padrão");
+
+    // Aplicar @shell (sem sufixo) deve passar null para resolver o padrão do usuário
+    const applyDefault = options[0].apply as (
+      view: unknown,
+      completion: unknown,
+      from: number,
+      to: number
+    ) => void;
+    applyDefault(null, options[0], 0, 6);
+
+    // Aplicar @shell:fish deve passar "fish"
+    const applyFish = options[2].apply as (
+      view: unknown,
+      completion: unknown,
+      from: number,
+      to: number
+    ) => void;
+    applyFish(null, options[2], 0, 11);
+
+    expect(picked).toEqual([null, "fish"]);
   });
 });
