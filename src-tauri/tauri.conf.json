@@ -67,6 +67,11 @@
     ],
     "macOS": {
       "minimumSystemVersion": "12.0"
+    },
+    "windows": {
+      "wix": {
+        "version": "0.2.0"
+      }
     }
   }
 }
