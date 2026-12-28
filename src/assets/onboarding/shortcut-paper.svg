@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 170" fill="none">
+  <defs>
+    <linearGradient id="bg-paper" x1="0" y1="0" x2="320" y2="170" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#E7ECF4"/>
+      <stop offset="100%" stop-color="#DCE4EF"/>
+    </linearGradient>
+    <filter id="sh-paper" x="-12%" y="-10%" width="124%" height="128%">
+      <feDropShadow dx="0" dy="8" stdDeviation="7" flood-color="#2D251F" flood-opacity="0.22"/>
+    </filter>
+  </defs>
+
+  <!-- Background app window (representing user's current workspace) -->
+  <rect width="320" height="170" rx="14" fill="url(#bg-paper)"/>
+  <rect x="14" y="14" width="210" height="142" rx="10" fill="#FFFFFF" fill-opacity="0.72" stroke="#6E7C91" stroke-opacity="0.2"/>
+  <circle cx="28" cy="26" r="3.5" fill="#F08B8B"/>
+  <circle cx="39" cy="26" r="3.5" fill="#F2C879"/>
+  <circle cx="50" cy="26" r="3.5" fill="#8CD1A6"/>
+  <rect x="26" y="42" width="84" height="7" rx="3.5" fill="#9AA7BA" fill-opacity="0.45"/>
+  <rect x="26" y="57" width="120" height="5" rx="2.5" fill="#9AA7BA" fill-opacity="0.32"/>
+  <rect x="26" y="68" width="104" height="5" rx="2.5" fill="#9AA7BA" fill-opacity="0.32"/>
+  <rect x="26" y="84" width="94" height="44" rx="7" fill="#CFD9E8" fill-opacity="0.45"/>
+
+  <!-- Floating Daylog Paper Sheet on top -->
+  <g filter="url(#sh-paper)">
+    <rect x="118" y="24" width="184" height="132" rx="12" fill="#FFFDF8" stroke="#726458" stroke-opacity="0.2"/>
+    <!-- Washi tape date badge on top -->
+    <rect x="176" y="16" width="68" height="15" rx="4" fill="#9BD7BF"/>
+    <rect x="188" y="21" width="44" height="5" rx="2.5" fill="#235F4A" fill-opacity="0.78"/>
+
+    <!-- Ruled paper lines -->
+    <line x1="130" y1="62" x2="290" y2="62" stroke="#827262" stroke-opacity="0.14"/>
+    <line x1="130" y1="80" x2="290" y2="80" stroke="#827262" stroke-opacity="0.14"/>
+    <line x1="130" y1="98" x2="290" y2="98" stroke="#827262" stroke-opacity="0.14"/>
+    <line x1="130" y1="116" x2="290" y2="116" stroke="#827262" stroke-opacity="0.14"/>
+
+    <!-- Note Title + Typing cursor -->
+    <rect x="132" y="45" width="96" height="8" rx="4" fill="#322B25" fill-opacity="0.82"/>
+    <rect x="232" y="43" width="2" height="12" rx="1" fill="#DF6678"/>
+
+    <!-- Content bullets + Chips -->
+    <circle cx="136" cy="71" r="2.5" fill="#DF6678"/>
+    <rect x="144" y="68" width="84" height="5" rx="2.5" fill="#5A5048" fill-opacity="0.65"/>
+    <rect x="234" y="65" width="42" height="11" rx="5.5" fill="#E0F3EB"/>
+
+    <circle cx="136" cy="89" r="2.5" fill="#DF6678"/>
+    <rect x="144" y="86" width="74" height="5" rx="2.5" fill="#5A5048" fill-opacity="0.65"/>
+    <rect x="224" y="83" width="38" height="11" rx="5.5" fill="#FDECEF"/>
+
+    <circle cx="136" cy="107" r="2.5" fill="#DF6678"/>
+    <rect x="144" y="104" width="110" height="5" rx="2.5" fill="#5A5048" fill-opacity="0.5"/>
+
+    <!-- Mini footer toolbar -->
+    <rect x="132" y="130" width="26" height="14" rx="6" fill="#F4EFE7"/>
+    <rect x="163" y="130" width="26" height="14" rx="6" fill="#F4EFE7"/>
+    <rect x="242" y="130" width="46" height="14" rx="7" fill="#DF6678"/>
+  </g>
+</svg>

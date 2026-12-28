@@ -1,0 +1,66 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 170" fill="none">
+  <defs>
+    <linearGradient id="bg-mural" x1="0" y1="0" x2="320" y2="170" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ECE7DF"/>
+      <stop offset="100%" stop-color="#DDD5CA"/>
+    </linearGradient>
+    <filter id="sh-mural" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#3A2F27" flood-opacity="0.14"/>
+    </filter>
+  </defs>
+
+  <!-- Desktop translucent overlay backdrop -->
+  <rect width="320" height="170" rx="14" fill="url(#bg-mural)"/>
+  <circle cx="46" cy="146" r="56" fill="#F9BCC4" fill-opacity="0.28"/>
+  <circle cx="282" cy="36" r="52" fill="#BFE4D6" fill-opacity="0.34"/>
+
+  <!-- Top macOS-like bar + Daylog floating topbar -->
+  <rect x="14" y="12" width="292" height="24" rx="10" fill="#FFFDF9" fill-opacity="0.94" stroke="#726458" stroke-opacity="0.18"/>
+  <circle cx="27" cy="24" r="4" fill="#DF6678"/>
+  <rect x="36" y="21" width="34" height="6" rx="3" fill="#322B25" fill-opacity="0.72"/>
+  <rect x="82" y="19" width="46" height="10" rx="5" fill="#F4EFE7"/>
+  <rect x="136" y="19" width="76" height="10" rx="5" fill="#F4EFE7"/>
+  <rect x="224" y="18" width="34" height="12" rx="6" fill="#DF6678"/>
+  <rect x="263" y="18" width="34" height="12" rx="6" fill="#E0F3EB"/>
+
+  <!-- Mural Grid: 3 Stationery Note Cards -->
+  <!-- Card 1: Cream paper with pink tape -->
+  <g filter="url(#sh-mural)">
+    <rect x="18" y="48" width="88" height="106" rx="9" fill="#F8F0E0" stroke="#726458" stroke-opacity="0.16"/>
+    <rect x="42" y="42" width="40" height="12" rx="3" fill="#F6ABB6"/>
+    <rect x="28" y="64" width="54" height="6" rx="3" fill="#3A312A" fill-opacity="0.78"/>
+    <rect x="28" y="77" width="66" height="4" rx="2" fill="#7A6F65" fill-opacity="0.45"/>
+    <rect x="28" y="86" width="60" height="4" rx="2" fill="#7A6F65" fill-opacity="0.45"/>
+    <rect x="28" y="95" width="48" height="4" rx="2" fill="#7A6F65" fill-opacity="0.45"/>
+    <rect x="28" y="134" width="28" height="10" rx="5" fill="#FDECEF"/>
+    <rect x="60" y="134" width="32" height="10" rx="5" fill="#E0F3EB"/>
+  </g>
+
+  <!-- Card 2: White ruled paper with mint tape -->
+  <g filter="url(#sh-mural)">
+    <rect x="116" y="48" width="88" height="106" rx="9" fill="#FFFDF9" stroke="#726458" stroke-opacity="0.16"/>
+    <rect x="140" y="42" width="40" height="12" rx="3" fill="#9BD7BF"/>
+    <line x1="124" y1="74" x2="196" y2="74" stroke="#827262" stroke-opacity="0.15"/>
+    <line x1="124" y1="88" x2="196" y2="88" stroke="#827262" stroke-opacity="0.15"/>
+    <line x1="124" y1="102" x2="196" y2="102" stroke="#827262" stroke-opacity="0.15"/>
+    <line x1="124" y1="116" x2="196" y2="116" stroke="#827262" stroke-opacity="0.15"/>
+    <rect x="126" y="62" width="58" height="6" rx="3" fill="#3A312A" fill-opacity="0.78"/>
+    <rect x="126" y="79" width="62" height="4" rx="2" fill="#7A6F65" fill-opacity="0.45"/>
+    <rect x="126" y="93" width="52" height="4" rx="2" fill="#7A6F65" fill-opacity="0.45"/>
+    <rect x="126" y="107" width="66" height="4" rx="2" fill="#7A6F65" fill-opacity="0.45"/>
+    <rect x="126" y="134" width="36" height="10" rx="5" fill="#E7EEFB"/>
+  </g>
+
+  <!-- Card 3: Soft rose paper with peach tape -->
+  <g filter="url(#sh-mural)">
+    <rect x="214" y="48" width="88" height="106" rx="9" fill="#FCEEF0" stroke="#726458" stroke-opacity="0.16"/>
+    <rect x="238" y="42" width="40" height="12" rx="3" fill="#F4BE93"/>
+    <rect x="224" y="64" width="50" height="6" rx="3" fill="#3A312A" fill-opacity="0.78"/>
+    <rect x="224" y="78" width="10" height="10" rx="3" fill="#DF6678"/>
+    <path d="M226.5 83L228.5 85L232 81" stroke="#FFFFFF" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>
+    <rect x="239" y="81" width="50" height="4" rx="2" fill="#7A6F65" fill-opacity="0.5"/>
+    <rect x="224" y="94" width="10" height="10" rx="3" fill="#FFFDF9" stroke="#DF6678" stroke-width="1.3"/>
+    <rect x="239" y="97" width="46" height="4" rx="2" fill="#7A6F65" fill-opacity="0.5"/>
+    <rect x="224" y="134" width="32" height="10" rx="5" fill="#FDF0E2"/>
+  </g>
+</svg>

@@ -11,13 +11,13 @@ import {
 import type { SystemPermissionsSnapshot } from "../types";
 
 describe("welcome onboarding and permissions helpers", () => {
-  it("maps every permission to a dedicated step in the walkthrough", () => {
-    expect(WELCOME_STEPS.length).toBe(6);
-    expect(findStepIndexForPermission("storage")).toBe(1);
+  it("defines the streamlined 3-step walkthrough and maps permissions to step 3", () => {
+    expect(WELCOME_STEPS.map((s) => s.id)).toEqual(["intro", "shortcuts", "permissions"]);
+    expect(findStepIndexForPermission("storage")).toBe(2);
     expect(findStepIndexForPermission("shortcuts")).toBe(2);
-    expect(findStepIndexForPermission("screen_recording")).toBe(3);
-    expect(findStepIndexForPermission("apps_discovery")).toBe(4);
-    expect(findStepIndexForPermission("full_disk_access")).toBe(4);
+    expect(findStepIndexForPermission("screen_recording")).toBe(2);
+    expect(findStepIndexForPermission("apps_discovery")).toBe(2);
+    expect(findStepIndexForPermission("full_disk_access")).toBe(2);
   });
 
   it("computes permission readiness and summary counts accurately", () => {

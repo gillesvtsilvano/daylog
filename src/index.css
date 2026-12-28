@@ -3697,7 +3697,7 @@ dialog.shell-history-dialog {
 }
 
 /* =========================================================
-   Welcome & Permissions Onboarding Modal
+   Welcome & Permissions Onboarding Modal (3-Step Flow)
    ========================================================= */
 dialog.welcome-dialog {
   max-width: min(94vw, 760px);
@@ -3709,7 +3709,7 @@ dialog.welcome-dialog {
 .welcome-header {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 11px;
   padding: 18px 22px 14px;
   border-bottom: 1px solid var(--border);
   background: linear-gradient(
@@ -3760,7 +3760,7 @@ dialog.welcome-dialog {
 
 .welcome-title-block h1 {
   margin: 0;
-  font-size: 21px;
+  font-size: 22px;
   font-weight: 800;
   letter-spacing: -0.02em;
   color: var(--text-primary);
@@ -3811,7 +3811,7 @@ progress.welcome-progress::-moz-progress-bar {
   padding: 0;
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -3821,12 +3821,11 @@ progress.welcome-progress::-moz-progress-bar {
 }
 
 .welcome-step-pill {
-  position: relative;
   display: inline-flex;
   align-items: center;
   gap: 6px;
   min-block-size: 30px;
-  padding: 4px 10px;
+  padding: 4px 12px;
   border-radius: 999px;
   border: 1px solid var(--border);
   background: var(--bg-solid);
@@ -3878,23 +3877,11 @@ progress.welcome-progress::-moz-progress-bar {
   background: rgba(255, 255, 255, 0.24);
 }
 
-.welcome-step-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: #d97736;
-  flex-shrink: 0;
-}
-
-.welcome-step-pill.active .welcome-step-dot {
-  background: #ffe08a;
-}
-
 .welcome-body {
   flex: 1;
   min-height: 0;
   overflow-y: auto;
-  padding: 18px 22px;
+  padding: 20px 22px;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -3906,28 +3893,58 @@ progress.welcome-progress::-moz-progress-bar {
   gap: 14px;
 }
 
-.welcome-hero-banner {
+/* Step 1: Boas-vindas */
+.welcome-intro-stage {
   display: flex;
-  flex-direction: column;
-  gap: 12px;
-  padding: 16px 18px;
-  border-radius: 14px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
+  align-items: center;
+  justify-content: center;
+  padding: 14px 4px;
 }
 
-.welcome-hero-copy h2 {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 700;
+.welcome-intro-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 26px 26px;
+  border-radius: 16px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border);
+  width: 100%;
+}
+
+.welcome-intro-emblem {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: -0.01em;
   color: var(--text-primary);
 }
 
-.welcome-hero-copy p {
-  margin: 5px 0 0;
-  font-size: 13.5px;
-  line-height: 1.5;
-  color: var(--text-secondary);
+.welcome-intro-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 999px;
+  background: linear-gradient(135deg, var(--accent) 0%, #f5b48c 100%);
+  box-shadow: 0 0 0 4px var(--accent-soft);
+}
+
+.welcome-intro-paragraph {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.72;
+  color: var(--text-primary);
+}
+
+.welcome-intro-paragraph code {
+  font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  font-size: 13px;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--bg-solid);
+  border: 1px solid var(--border);
+  color: var(--accent);
 }
 
 .welcome-privacy-chip {
@@ -3943,206 +3960,74 @@ progress.welcome-progress::-moz-progress-bar {
   font-weight: 600;
 }
 
-.welcome-overview-grid {
+/* Step 2: Atalhos ilustrados com imagens */
+.welcome-shortcut-cards {
   list-style: none;
   margin: 0;
   padding: 0;
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.welcome-feature-tile {
-  display: flex;
-  align-items: flex-start;
-  gap: 11px;
-  padding: 12px 13px;
-  border-radius: 13px;
-  border: 1px solid var(--border);
-  background: var(--bg-solid);
-}
-
-.welcome-feature-tile h3 {
-  margin: 0;
-  font-size: 13.5px;
-  font-weight: 700;
-  color: var(--text-primary);
-}
-
-.welcome-feature-tile p {
-  margin: 3px 0 0;
-  font-size: 12.2px;
-  line-height: 1.45;
-  color: var(--text-secondary);
-}
-
-.welcome-tile-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 10px;
-  flex-shrink: 0;
-}
-
-.welcome-feature-tile--cream .welcome-tile-icon {
-  background: var(--bg-subtle);
-  color: var(--text-primary);
-}
-
-.welcome-feature-tile--mint .welcome-tile-icon {
-  background: var(--mint-bg);
-  color: var(--mint-fg);
-}
-
-.welcome-feature-tile--rose .welcome-tile-icon {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.welcome-feature-tile--sky .welcome-tile-icon {
-  background: var(--sky-bg);
-  color: var(--sky-fg);
-}
-
-.welcome-feature-tile--peach .welcome-tile-icon {
-  background: var(--file-chip-bg);
-  color: var(--file-chip-fg);
-}
-
-.welcome-feature-tile--lavender .welcome-tile-icon {
-  background: var(--lavender-bg);
-  color: var(--lavender-fg);
-}
-
-.welcome-guide-card {
-  display: flex;
-  flex-direction: column;
-  gap: 11px;
-  padding: 16px 18px;
-  border-radius: 14px;
-  background: var(--bg-subtle);
-  border: 1px solid var(--border);
-}
-
-.welcome-guide-card h2 {
-  margin: 0;
-  font-size: 15.5px;
-  font-weight: 700;
-  color: var(--text-primary);
-}
-
-.welcome-guide-lead {
-  margin: 0;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--text-secondary);
-}
-
-.welcome-checklist {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-}
-
-.welcome-checklist li {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  font-size: 13px;
-  line-height: 1.5;
-  color: var(--text-primary);
-}
-
-.welcome-checklist li > svg {
-  flex-shrink: 0;
-  margin-top: 2px;
-  color: var(--accent);
-}
-
-.welcome-checklist code,
-.welcome-command-chip code {
-  font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
-  font-size: 12px;
-  padding: 1px 6px;
-  border-radius: 6px;
-  background: var(--bg-solid);
-  border: 1px solid var(--border);
-  color: var(--text-primary);
-}
-
-.welcome-vault-box {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  margin-top: 2px;
-  padding-top: 10px;
-  border-top: 1px dashed var(--border);
-}
-
-.welcome-vault-label {
-  font-size: 11.5px;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  color: var(--text-secondary);
-}
-
-.welcome-vault-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.welcome-vault-path {
-  flex: 1;
-  min-width: 200px;
-  padding: 8px 11px;
-  border-radius: 10px;
-  background: var(--bg-solid);
-  border: 1px solid var(--border);
-  font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
-  font-size: 12px;
-  color: var(--text-primary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.welcome-shortcuts-grid {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.welcome-shortcut-item {
-  display: flex;
-  align-items: center;
   gap: 12px;
-  padding: 10px 12px;
-  border-radius: 11px;
-  background: var(--bg-solid);
-  border: 1px solid var(--border);
 }
 
-.welcome-shortcut-item div {
+.welcome-shortcut-card {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  overflow: hidden;
+  border-radius: 14px;
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
 }
 
-.welcome-shortcut-item strong {
-  font-size: 13px;
+.welcome-shortcut-media {
+  position: relative;
+  aspect-ratio: 320 / 170;
+  overflow: hidden;
+  background: var(--bg-solid);
+  border-bottom: 1px solid var(--border);
+}
+
+.welcome-shortcut-img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.welcome-shortcut-key {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  background: rgba(34, 29, 26, 0.86);
+  color: #fffdf9;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  box-shadow: 0 4px 12px rgba(24, 20, 18, 0.25);
+  font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.welcome-shortcut-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 11px 13px 13px;
+}
+
+.welcome-shortcut-copy h2 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 700;
   color: var(--text-primary);
 }
 
-.welcome-shortcut-item span {
-  font-size: 12.2px;
+.welcome-shortcut-copy p {
+  margin: 0;
+  font-size: 12.4px;
+  line-height: 1.45;
   color: var(--text-secondary);
 }
 
@@ -4150,29 +4035,24 @@ progress.welcome-progress::-moz-progress-bar {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-width: 72px;
-  padding: 5px 9px;
-  border-radius: 8px;
+  padding: 2px 7px;
+  border-radius: 6px;
   background: var(--bg-subtle);
   border: 1px solid var(--border);
   box-shadow: 0 1px 0 var(--border);
   font-family: "SF Mono", ui-monospace, Menlo, Consolas, monospace;
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 700;
   color: var(--text-primary);
-  white-space: nowrap;
-  flex-shrink: 0;
 }
 
 .welcome-kbd--sm {
-  min-width: auto;
   padding: 1px 6px;
-  font-size: 11.5px;
 }
 
 .welcome-tip-line {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   gap: 7px;
   margin: 0;
   font-size: 12.5px;
@@ -4181,45 +4061,22 @@ progress.welcome-progress::-moz-progress-bar {
 
 .welcome-tip-line svg {
   flex-shrink: 0;
-  margin-top: 2px;
   color: var(--accent);
 }
 
-.welcome-commands-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
-  gap: 8px;
-}
-
-.welcome-command-chip {
+/* Step 3: Permissões */
+.welcome-perms-toolbar {
   display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  padding: 9px 11px;
-  border-radius: 10px;
-  background: var(--bg-solid);
-  border: 1px solid var(--border);
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
-.welcome-command-chip svg {
-  flex-shrink: 0;
-  margin-top: 2px;
-  color: var(--accent);
-}
-
-.welcome-command-chip div {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-}
-
-.welcome-command-chip span {
-  font-size: 11.8px;
-  color: var(--text-secondary);
-  line-height: 1.35;
-}
-
-.welcome-perms-stack {
+.welcome-perms-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
   display: flex;
   flex-direction: column;
   gap: 10px;
@@ -4228,21 +4085,21 @@ progress.welcome-progress::-moz-progress-bar {
 .welcome-perm-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 14px 16px;
-  border-radius: 14px;
+  gap: 6px;
+  padding: 13px 15px;
+  border-radius: 13px;
   border: 1px solid var(--border);
   background: var(--bg-solid);
 }
 
 .welcome-perm-card--ok {
   border-color: color-mix(in srgb, var(--mint-fg) 28%, var(--border));
-  background: color-mix(in srgb, var(--mint-bg) 32%, var(--bg-solid));
+  background: color-mix(in srgb, var(--mint-bg) 28%, var(--bg-solid));
 }
 
 .welcome-perm-card--warn {
   border-color: color-mix(in srgb, var(--file-chip-fg) 30%, var(--border));
-  background: color-mix(in srgb, var(--file-chip-bg) 34%, var(--bg-solid));
+  background: color-mix(in srgb, var(--file-chip-bg) 32%, var(--bg-solid));
 }
 
 .welcome-perm-header {
@@ -4259,7 +4116,10 @@ progress.welcome-progress::-moz-progress-bar {
   gap: 8px;
 }
 
-.welcome-perm-title-row h3 {
+.welcome-perm-title-row h2 {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   margin: 0;
   font-size: 14px;
   font-weight: 700;
@@ -4301,24 +4161,34 @@ progress.welcome-progress::-moz-progress-bar {
   color: var(--text-secondary);
 }
 
+.welcome-optional-tag {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--bg-solid);
+  border: 1px solid var(--border);
+  color: var(--text-secondary);
+}
+
 .welcome-perm-desc {
   margin: 0;
-  font-size: 12.8px;
-  line-height: 1.48;
+  font-size: 12.5px;
+  line-height: 1.45;
   color: var(--text-secondary);
 }
 
 .welcome-perm-detail {
   margin: 0;
-  font-size: 12.5px;
+  font-size: 12.2px;
   font-weight: 600;
-  line-height: 1.45;
+  line-height: 1.42;
   color: var(--text-primary);
 }
 
 .welcome-perm-restart-note {
   margin: 0;
-  font-size: 12px;
+  font-size: 11.8px;
   line-height: 1.4;
   color: var(--text-secondary);
   font-style: italic;
@@ -4330,111 +4200,6 @@ progress.welcome-progress::-moz-progress-bar {
   gap: 8px;
   flex-wrap: wrap;
   margin-top: 2px;
-}
-
-.welcome-inline-stat {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  padding: 5px 9px;
-  border-radius: 999px;
-  background: var(--bg-subtle);
-  color: var(--text-secondary);
-  font-size: 12px;
-  font-weight: 600;
-}
-
-.welcome-summary-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 15px 16px;
-  border-radius: 14px;
-  border: 1px solid var(--border);
-  background: var(--bg-solid);
-}
-
-.welcome-summary-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.welcome-summary-header h3 {
-  margin: 0;
-  font-size: 14.5px;
-  font-weight: 700;
-  color: var(--text-primary);
-}
-
-.welcome-summary-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.welcome-summary-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 9px 11px;
-  border-radius: 11px;
-  background: var(--bg-subtle);
-  flex-wrap: wrap;
-}
-
-.welcome-summary-info {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-}
-
-.welcome-summary-info > div {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.welcome-summary-info strong {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 13px;
-  color: var(--text-primary);
-}
-
-.welcome-summary-info span {
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.welcome-optional-tag {
-  font-size: 10.5px;
-  font-weight: 600;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--bg-solid);
-  border: 1px solid var(--border);
-  color: var(--text-secondary);
-}
-
-.welcome-summary-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.welcome-reopen-hint {
-  margin: 2px 0 0;
-  font-size: 12.2px;
-  line-height: 1.48;
-  color: var(--text-secondary);
 }
 
 .welcome-footer {
@@ -4468,7 +4233,7 @@ progress.welcome-progress::-moz-progress-bar {
 }
 
 @media (max-width: 640px) {
-  .welcome-overview-grid {
+  .welcome-shortcut-cards {
     grid-template-columns: 1fr;
   }
   .welcome-footer {

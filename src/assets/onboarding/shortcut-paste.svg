@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 170" fill="none">
+  <defs>
+    <linearGradient id="bg-paste" x1="0" y1="0" x2="320" y2="170" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#F7EFE4"/>
+      <stop offset="100%" stop-color="#EFE4D5"/>
+    </linearGradient>
+    <filter id="sh-paste" x="-10%" y="-10%" width="120%" height="125%">
+      <feDropShadow dx="0" dy="5" stdDeviation="5" flood-color="#3A2F27" flood-opacity="0.14"/>
+    </filter>
+  </defs>
+
+  <!-- Warm stationery surface -->
+  <rect width="320" height="170" rx="14" fill="url(#bg-paste)"/>
+
+  <!-- Markdown Note Sheet -->
+  <g filter="url(#sh-paste)">
+    <rect x="44" y="16" width="232" height="138" rx="12" fill="#FFFDF9" stroke="#726458" stroke-opacity="0.16"/>
+    <!-- Heading + line -->
+    <rect x="62" y="30" width="110" height="8" rx="4" fill="#322B25" fill-opacity="0.82"/>
+    <rect x="62" y="45" width="154" height="5" rx="2.5" fill="#766B60" fill-opacity="0.45"/>
+
+    <!-- Embedded pasted image card inside note -->
+    <rect x="62" y="59" width="196" height="80" rx="9" fill="#F4EFE7" stroke="#DF6678" stroke-opacity="0.35" stroke-width="1.4"/>
+    <!-- Stylized mountain/sun image preview -->
+    <rect x="70" y="67" width="180" height="52" rx="6" fill="#E7EEFB"/>
+    <circle cx="222" cy="82" r="9" fill="#F7C79D"/>
+    <path d="M70 119L114 84L148 106L182 88L250 119H70Z" fill="#9BD7BF"/>
+    <path d="M128 119L168 92L218 119H128Z" fill="#2B7B60" fill-opacity="0.72"/>
+
+    <!-- Caption bar -->
+    <rect x="70" y="125" width="72" height="5" rx="2.5" fill="#766B60" fill-opacity="0.55"/>
+    <rect x="208" y="123" width="42" height="9" rx="4.5" fill="#FDECEF"/>
+  </g>
+
+  <!-- Floating clipboard paste badge -->
+  <g filter="url(#sh-paste)">
+    <rect x="18" y="56" width="44" height="52" rx="9" fill="#DF6678"/>
+    <rect x="30" y="51" width="20" height="9" rx="4" fill="#FFFDF9" stroke="#DF6678" stroke-width="2"/>
+    <rect x="27" y="70" width="26" height="4" rx="2" fill="#FFFFFF" fill-opacity="0.9"/>
+    <rect x="27" y="79" width="20" height="4" rx="2" fill="#FFFFFF" fill-opacity="0.75"/>
+    <rect x="27" y="88" width="24" height="4" rx="2" fill="#FFFFFF" fill-opacity="0.75"/>
+  </g>
+</svg>

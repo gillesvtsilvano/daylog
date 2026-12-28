@@ -7,13 +7,7 @@ import type {
 
 export const ONBOARDING_STORAGE_KEY = "daylog-onboarding-completed-v1";
 
-export type WelcomeStepId =
-  | "intro"
-  | "vault"
-  | "overlay"
-  | "capture"
-  | "editor"
-  | "ready";
+export type WelcomeStepId = "intro" | "shortcuts" | "permissions";
 
 export interface WelcomeStepDefinition {
   id: WelcomeStepId;
@@ -28,70 +22,58 @@ export const WELCOME_STEPS: readonly WelcomeStepDefinition[] = [
     id: "intro",
     shortLabel: "Boas-vindas",
     title: "Bem-vindo ao Daylog",
-    subtitle: "Seu diário de atividades 100% local, acessível direto da barra de menus.",
+    subtitle: "Seu diário de atividades direto na barra de menus.",
     permissionIds: [],
   },
   {
-    id: "vault",
-    shortLabel: "Pasta & Notas",
-    title: "Notas em Markdown na sua pasta",
-    subtitle: "Uma nota por dia (YYYY-MM-DD.md), anexos locais e busca instantânea offline.",
-    permissionIds: ["storage"],
-  },
-  {
-    id: "overlay",
-    shortLabel: "Mural & Atalhos",
-    title: "Mural translúcido e folha flutuante",
-    subtitle: "Abra o mural ou uma folha destacada sobre qualquer aplicativo sem perder o foco.",
-    permissionIds: ["shortcuts"],
-  },
-  {
-    id: "capture",
-    shortLabel: "Prints",
-    title: "Captura rápida de tela",
-    subtitle: "Tire prints de região ou cole imagens da área de transferência direto na nota.",
-    permissionIds: ["screen_recording"],
-  },
-  {
-    id: "editor",
-    shortLabel: "Editor & @",
-    title: "Editor inteligente com @ e #",
-    subtitle: "Conecte arquivos, aplicativos instalados, blocos de código e histórico do navegador.",
-    permissionIds: ["apps_discovery", "full_disk_access"],
-  },
-  {
-    id: "ready",
-    shortLabel: "Relatórios",
-    title: "Relatórios offline e resumo final",
-    subtitle: "Exporte em PDF, Markdown ou HTML e revise o status de cada permissão.",
+    id: "shortcuts",
+    shortLabel: "Atalhos",
+    title: "Atalhos de teclado",
+    subtitle: "Veja como abrir o mural, anotar rápido e capturar prints em segundos.",
     permissionIds: [],
+  },
+  {
+    id: "permissions",
+    shortLabel: "Permissões",
+    title: "Permissões do sistema",
+    subtitle: "Conceda as permissões para os recursos que deseja usar e finalize.",
+    permissionIds: [
+      "storage",
+      "shortcuts",
+      "screen_recording",
+      "apps_discovery",
+      "full_disk_access",
+    ],
   },
 ];
 
-export const PERMISSION_LABELS: Record<PermissionId, { title: string; feature: string; optional: boolean }> = {
+export const PERMISSION_LABELS: Record<
+  PermissionId,
+  { title: string; feature: string; optional: boolean }
+> = {
   storage: {
     title: "Arquivos e Pastas",
-    feature: "Salvar notas Markdown e anexos locais",
+    feature: "Salvar notas Markdown e anexos na sua pasta local",
     optional: false,
   },
   shortcuts: {
     title: "Atalhos Globais",
-    feature: "Abrir mural, papel flutuante e captura rápida",
+    feature: "Acionar o mural, a folha flutuante e prints de qualquer app",
     optional: true,
   },
   screen_recording: {
     title: "Gravação de Tela",
-    feature: "Capturar prints de região com atalho ou botão",
+    feature: "Capturar prints de região com atalho ou botão da câmera",
     optional: true,
   },
   apps_discovery: {
-    title: "Lista de Aplicativos",
-    feature: "Autocomplete @app com os programas instalados",
+    title: "Aplicativos Instalados",
+    feature: "Sugerir programas instalados no autocomplete @app",
     optional: true,
   },
   full_disk_access: {
     title: "Acesso Total ao Disco",
-    feature: "Importar histórico do Safari via @browser",
+    feature: "Importar histórico do Safari com @browser (macOS)",
     optional: true,
   },
 };
@@ -134,31 +116,13 @@ export function getPermissionStatusMeta(state: PermissionState): {
   }
 }
 
-export function getPermissionById(
-  snapshot: SystemPermissionsSnapshot,
-  id: PermissionId
-): PermissionInfo {
-  switch (id) {
-    case "storage":
-      return snapshot.storage;
-    case "shortcuts":
-      return snapshot.shortcuts;
-    case "screen_recording":
-      return snapshot.screenRecording;
-    case "full_disk_access":
-      return snapshot.fullDiskAccess;
-    case "apps_discovery":
-      return snapshot.appsDiscovery;
-  }
-}
-
 export function listAllPermissions(snapshot: SystemPermissionsSnapshot): PermissionInfo[] {
   return [
     snapshot.storage,
     snapshot.shortcuts,
     snapshot.screenRecording,
-    snapshot.appsDiscovery,
     snapshot.fullDiskAccess,
+    snapshot.appsDiscovery,
   ];
 }
 
@@ -195,10 +159,12 @@ export function formatShortcutLabel(shortcut: string, os: string): string {
 
 export function findStepIndexForPermission(permissionId: PermissionId): number {
   const idx = WELCOME_STEPS.findIndex((step) => step.permissionIds.includes(permissionId));
-  return idx >= 0 ? idx : 0;
+  return idx >= 0 ? idx : WELCOME_STEPS.length - 1;
 }
 
-export function buildDemoPermissionsSnapshot(vaultPath = "~/Documents/Daylog"): SystemPermissionsSnapshot {
+export function buildDemoPermissionsSnapshot(
+  vaultPath = "~/Documents/Daylog"
+): SystemPermissionsSnapshot {
   const isMac =
     typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent);
   const os = isMac ? "macos" : "linux";
